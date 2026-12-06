@@ -39,11 +39,15 @@ PAGE = """<!doctype html>
   #recordings { text-align: left; }
   .rec-group { border: 1px solid #ccc; border-radius: 0.5rem; padding: 0 0.6rem; margin-bottom: 0.6rem; }
   .rec-group .rec-row:last-child { border-bottom: none; }
-  .rec-group-header { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.5rem 0; font-size: 0.85rem; color: #666; border-bottom: 1px dashed #ccc; }
-  .rec-group-header button.dl-all-btn { font-size: 0.85rem; padding: 0.3rem 0.6rem; margin: 0; border-radius: 0.4rem; border: none; color: white !important; background: #1565c0; cursor: pointer; }
-  .rec-row { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid #ddd; }
+  .rec-group-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.5rem 0; font-size: 0.85rem; color: #666; border-bottom: 1px dashed #ccc; }
+  .rec-group-header .group-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .rec-group-header button.dl-all-btn,
+  .rec-group-header button.del-all-btn { font-size: 0.85rem; padding: 0.3rem 0.6rem; margin: 0; border-radius: 0.4rem; border: none; color: white !important; cursor: pointer; }
+  .rec-group-header button.dl-all-btn { background: #1565c0; }
+  .rec-group-header button.del-all-btn { background: #c62828; }
+  .rec-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid #ddd; }
   .rec-row .meta { font-size: 0.85rem; color: #666; }
-  .rec-row .actions { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; }
+  .rec-row .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; flex-shrink: 0; }
   .rec-row .actions a.dl-btn,
   .rec-row .actions button.del,
   .rec-row .actions button.split-btn,
@@ -315,7 +319,10 @@ async function refreshRecordings() {
       <div class="rec-group">
         <div class="rec-group-header">
           <span>${g.files.length} parts &middot; ${formatBytes(totalBytes)} total</span>
-          <button class="dl-all-btn" data-names="${escapeHtml(names)}">Download all parts</button>
+          <span class="group-actions">
+            <button class="dl-all-btn" data-names="${escapeHtml(names)}">Download all parts</button>
+            <button class="del-all-btn" data-names="${escapeHtml(names)}">Delete all parts</button>
+          </span>
         </div>
         ${rows}
       </div>
@@ -338,6 +345,21 @@ document.getElementById('recordings').addEventListener('click', async (e) => {
         a.remove();
       }, i * 400);
     });
+    return;
+  }
+  if (e.target.matches('.del-all-btn')) {
+    const names = e.target.dataset.names.split('|');
+    if (!confirm(`Delete all ${names.length} parts? This cannot be undone.`)) return;
+    const errors = [];
+    for (const name of names) {
+      const res = await fetch(`/recordings/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const data = await res.json();
+        errors.push(`${name}: ${data.error || 'delete failed'}`);
+      }
+    }
+    if (errors.length) alert(errors.join('\\n'));
+    refreshRecordings();
     return;
   }
   const name = e.target.dataset.name;
