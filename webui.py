@@ -311,7 +311,7 @@ async function refreshRecordings() {
         <div class="rec-group-header">
           <span class="group-summary toggle-group-btn" data-key="${escapeHtml(g.key)}">
             <button class="toggle-group-btn" data-key="${escapeHtml(g.key)}">${expanded ? '▾' : '▸'}</button>
-            ${g.files.length} parts &middot; ${formatBytes(totalBytes)} total
+            <span>xair-${escapeHtml(g.key)}<br>${g.files.length} parts &middot; ${formatBytes(totalBytes)} total</span>
           </span>
           <span class="group-actions">
             <button class="dl-all-btn" data-names="${escapeHtml(names)}">Download all parts</button>
