@@ -88,6 +88,8 @@ PAGE = """<!doctype html>
   .ch-map-row input[type="range"] { width: 5rem; }
   #save-map-btn { font-size: 0.9rem; padding: 0.4rem 0.8rem; margin-left: 0.5rem; border-radius: 0.4rem; border: none; color: white; background: #2e7d32; cursor: pointer; }
   #save-map-btn:disabled { background: #9e9e9e; opacity: 0.6; cursor: default; }
+  .toggle-section-btn { font-size: 0.9rem; padding: 0.1rem 0.5rem; margin-right: 0.3rem; border-radius: 0.3rem; border: 1px solid #bbb; background: #fff; color: #666; cursor: pointer; }
+  #channel-map-body.collapsed { display: none; }
   .map-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-bottom: 0.5rem; }
   .map-controls select { padding: 0.3rem; flex: 1 1 8rem; min-width: 6rem; }
   .map-controls button { font-size: 0.85rem; padding: 0.3rem 0.6rem; margin: 0; border-radius: 0.4rem; border: none; color: white; cursor: pointer; }
@@ -103,17 +105,28 @@ PAGE = """<!doctype html>
 <button class="net" onclick="switchNetwork('venue')">Switch to Venue AP</button>
 <button class="net" onclick="switchNetwork('home')">Switch to Home WiFi</button>
 <div id="status">loading...</div>
-<h2>Channel Map <button id="save-map-btn" onclick="saveChannelMap()">Save</button></h2>
-<div class="map-controls">
-  <select id="preset-select"><option value="">Presets...</option></select>
-  <button id="preset-load-btn" onclick="loadPresetIntoMap()">Load</button>
-  <button id="preset-save-btn" onclick="savePresetFromEditor()">Save as...</button>
-  <button id="preset-delete-btn" onclick="deleteSelectedPreset()">Delete</button>
+<h2>
+  <button class="toggle-section-btn" id="channel-map-toggle" onclick="toggleChannelMapSection()">&#9656;</button>
+  Channel Map <button id="save-map-btn" onclick="saveChannelMap()">Save</button>
+</h2>
+<div id="channel-map-body" class="collapsed">
+  <div class="map-controls">
+    <select id="preset-select"><option value="">Presets...</option></select>
+    <button id="preset-load-btn" onclick="loadPresetIntoMap()">Load</button>
+    <button id="preset-save-btn" onclick="savePresetFromEditor()">Save as...</button>
+    <button id="preset-delete-btn" onclick="deleteSelectedPreset()">Delete</button>
+  </div>
+  <div id="channel-map">loading...</div>
 </div>
-<div id="channel-map">loading...</div>
 <h2>Recordings</h2>
 <div id="recordings">loading...</div>
 <script>
+function toggleChannelMapSection() {
+  const body = document.getElementById('channel-map-body');
+  const btn = document.getElementById('channel-map-toggle');
+  const collapsed = body.classList.toggle('collapsed');
+  btn.textContent = collapsed ? '▸' : '▾';
+}
 async function post(path, body) {
   const opts = { method: 'POST' };
   if (body !== undefined) {
