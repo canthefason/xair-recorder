@@ -48,7 +48,9 @@ This project is intentionally minimal: capture, browse, download, done.
   include/exclude per channel, edited once in the web UI) and a one-click
   "Mixdown" button that uses it to produce a single loudness-normalized
   stereo MP3 from any recording — no DAW needed just to get something
-  listenable back.
+  listenable back. Named presets let you save a few different routings
+  (e.g. full band vs. an acoustic duo) and switch the active map between
+  them in a couple of clicks instead of re-labeling every channel.
 - CLI, for scripting or SSH use: `python3 recorder.py start|stop|status|split|rename|mixdown|channel-map`.
 - Self-hosted WiFi access point mode for use in places with no existing
   network (e.g. a venue), switchable at runtime without editing any config.
@@ -175,6 +177,16 @@ high-pass/low-pass per channel, then normalize — not a substitute for real
 mixing, just enough to get something immediately listenable without
 opening a DAW. For a long show this can take a few minutes; the button
 shows "Mixing..." until it's done.
+
+If your channel routing changes between recordings — a full-band
+rehearsal one night, a stripped-down acoustic set the next — save each as
+a named **preset** instead of re-editing the map every time: set it up,
+click "Save as..." in the Channel Map section and give it a name, then
+switch between presets with the dropdown and "Load" whenever your setup
+changes. "Load" makes that preset the active map (what Mixdown actually
+uses), so re-running Mixdown after switching presets always picks up the
+one you just loaded. CLI equivalents:
+`python3 recorder.py channel-map preset-list|preset-save <name> <file>|preset-apply <name>|preset-delete <name>`.
 
 ## Venue mode (no network available)
 

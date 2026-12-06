@@ -80,6 +80,12 @@ PAGE = """<!doctype html>
   .ch-map-row input[type="range"] { width: 5rem; }
   #save-map-btn { font-size: 0.9rem; padding: 0.4rem 0.8rem; margin-left: 0.5rem; border-radius: 0.4rem; border: none; color: white; background: #2e7d32; cursor: pointer; }
   #save-map-btn:disabled { background: #9e9e9e; opacity: 0.6; cursor: default; }
+  .map-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-bottom: 0.5rem; }
+  .map-controls select { padding: 0.3rem; flex: 1 1 8rem; min-width: 6rem; }
+  .map-controls button { font-size: 0.85rem; padding: 0.3rem 0.6rem; margin: 0; border-radius: 0.4rem; border: none; color: white; cursor: pointer; }
+  #preset-load-btn { background: #1565c0; }
+  #preset-delete-btn { background: #c62828; }
+  #preset-save-btn { background: #6a1b9a; }
 </style>
 <img id="logo" src="/logo.svg" alt="X Air Recorder" onerror="this.style.display='none'">
 <h1>X Air Recorder</h1>
@@ -90,6 +96,12 @@ PAGE = """<!doctype html>
 <button class="net" onclick="switchNetwork('home')">Switch to Home WiFi</button>
 <div id="status">loading...</div>
 <h2>Channel Map <button id="save-map-btn" onclick="saveChannelMap()">Save</button></h2>
+<div class="map-controls">
+  <select id="preset-select"><option value="">Presets...</option></select>
+  <button id="preset-load-btn" onclick="loadPresetIntoMap()">Load</button>
+  <button id="preset-save-btn" onclick="savePresetFromEditor()">Save as...</button>
+  <button id="preset-delete-btn" onclick="deleteSelectedPreset()">Delete</button>
+</div>
 <div id="channel-map">loading...</div>
 <h2>Recordings</h2>
 <div id="recordings">loading...</div>
@@ -156,9 +168,9 @@ async function loadChannelMap() {
   const res = await fetch('/channel-map');
   renderChannelMap(await res.json());
 }
-async function saveChannelMap() {
+function collectChannelMapEntries() {
   const rows = document.querySelectorAll('#channel-map .ch-map-row');
-  const entries = Array.from(rows).map(row => ({
+  return Array.from(rows).map(row => ({
     label: row.querySelector('.ch-label').value,
     include: row.querySelector('.ch-include').checked,
     gain_db: parseFloat(row.querySelector('.ch-gain').value) || 0,
@@ -166,6 +178,9 @@ async function saveChannelMap() {
     high_pass_hz: parseInt(row.querySelector('.ch-hp').value, 10) || 0,
     low_pass_hz: parseInt(row.querySelector('.ch-lp').value, 10) || 0,
   }));
+}
+async function saveChannelMap() {
+  const entries = collectChannelMapEntries();
   const btn = document.getElementById('save-map-btn');
   btn.disabled = true;
   btn.textContent = 'Saving...';
@@ -182,6 +197,46 @@ async function saveChannelMap() {
     btn.disabled = false;
     btn.textContent = 'Save';
   }
+}
+async function loadPresets() {
+  const res = await fetch('/channel-map/presets');
+  const data = await res.json();
+  const sel = document.getElementById('preset-select');
+  const current = sel.value;
+  sel.innerHTML = '<option value="">Presets...</option>' +
+    data.names.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+  if (data.names.includes(current)) sel.value = current;
+}
+async function loadPresetIntoMap() {
+  const name = document.getElementById('preset-select').value;
+  if (!name) { alert('pick a preset first'); return; }
+  const res = await fetch(`/channel-map/presets/${encodeURIComponent(name)}/apply`, { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) { alert(data.error || 'load failed'); return; }
+  renderChannelMap(data);
+}
+async function savePresetFromEditor() {
+  const name = prompt('Save current channel map as preset named:', document.getElementById('preset-select').value || '');
+  if (!name) return;
+  const entries = collectChannelMapEntries();
+  const res = await fetch('/channel-map/presets', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, entries }),
+  });
+  const data = await res.json();
+  if (!res.ok) { alert(data.error || 'save failed'); return; }
+  await loadPresets();
+  document.getElementById('preset-select').value = data.name;
+}
+async function deleteSelectedPreset() {
+  const name = document.getElementById('preset-select').value;
+  if (!name) { alert('pick a preset first'); return; }
+  if (!confirm(`Delete preset "${name}"?`)) return;
+  const res = await fetch(`/channel-map/presets/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (!res.ok) { alert(data.error || 'delete failed'); return; }
+  loadPresets();
 }
 function formatBytes(n) {
   return (n / (1024 * 1024)).toFixed(1) + ' MB';
@@ -296,6 +351,7 @@ document.getElementById('recordings').addEventListener('click', async (e) => {
 refresh();
 refreshRecordings();
 loadChannelMap();
+loadPresets();
 setInterval(refresh, 2000);
 setInterval(refreshRecordings, 5000);
 </script>
@@ -332,6 +388,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(recorder.list_recordings())
         elif self.path == "/channel-map":
             self._json(recorder.read_channel_map())
+        elif self.path == "/channel-map/presets":
+            self._json({"names": recorder.list_channel_map_presets()})
         elif self.path.startswith("/recordings/"):
             self._serve_recording(unquote(self.path[len("/recordings/"):]))
         elif self.path == "/logo.svg":
@@ -411,6 +469,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"file": recorder.mixdown_recording(name)})
             elif self.path == "/channel-map":
                 self._json(recorder.write_channel_map(self._read_json_body()))
+            elif self.path == "/channel-map/presets":
+                body = self._read_json_body()
+                self._json(recorder.save_channel_map_preset(body.get("name"), body.get("entries")))
+            elif self.path.startswith("/channel-map/presets/") and self.path.endswith("/apply"):
+                name = unquote(self.path[len("/channel-map/presets/"):-len("/apply")])
+                self._json(recorder.apply_channel_map_preset(name))
             else:
                 self._json({"error": "not found"}, 404)
         except recorder.RecorderError as exc:
@@ -421,6 +485,13 @@ class Handler(BaseHTTPRequestHandler):
             name = unquote(self.path[len("/recordings/"):])
             try:
                 recorder.delete_recording(name)
+                self._json({"status": "deleted"})
+            except recorder.RecorderError as exc:
+                self._json({"error": str(exc)}, 400)
+        elif self.path.startswith("/channel-map/presets/"):
+            name = unquote(self.path[len("/channel-map/presets/"):])
+            try:
+                recorder.delete_channel_map_preset(name)
                 self._json({"status": "deleted"})
             except recorder.RecorderError as exc:
                 self._json({"error": str(exc)}, 400)

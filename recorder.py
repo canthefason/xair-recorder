@@ -67,6 +67,11 @@ RECORDING_STEM_RE = re.compile(r"^xair-(\d{8}-\d{6})(?:-.*)?$")
 # include}, edited once in the web UI and used by every mixdown - see
 # read_channel_map()/write_channel_map() and ARCHITECTURE.md.
 CHANNEL_MAP_FILE = RECORDINGS_DIR / ".channel_map.json"
+# Named, saved snapshots of a channel map ("Full band", "Acoustic duo", ...)
+# a user can switch the active map to - channel routing is mostly static but
+# does change recording to recording, so switching beats re-labeling every
+# time. See save_channel_map_preset()/apply_channel_map_preset().
+CHANNEL_MAP_PRESETS_FILE = RECORDINGS_DIR / ".channel_map_presets.json"
 LABEL_SANITIZE_RE = re.compile(r"[^A-Za-z0-9_\- ]+")
 GAIN_DB_RANGE = (-24.0, 24.0)
 PAN_RANGE = (-1.0, 1.0)
@@ -145,6 +150,16 @@ def _sanitize_label(text) -> str:
     return cleaned[:MAX_NAME_LENGTH]
 
 
+def _sanitize_preset_name(name) -> str:
+    """Same character allow-list/length cap as a channel label, but (unlike
+    a label) a preset must actually be identifiable, so blank is rejected
+    rather than silently allowed."""
+    cleaned = _sanitize_label(name)
+    if not cleaned:
+        raise RecorderError("preset name must contain at least one letter, digit, space, '-' or '_'")
+    return cleaned
+
+
 def _clamp(value, lo, hi):
     return max(lo, min(hi, value))
 
@@ -196,6 +211,61 @@ def write_channel_map(entries: list) -> list:
     RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
     CHANNEL_MAP_FILE.write_text(json.dumps(sanitized, indent=2))
     return sanitized
+
+
+def _read_presets() -> dict:
+    if CHANNEL_MAP_PRESETS_FILE.exists():
+        try:
+            data = json.loads(CHANNEL_MAP_PRESETS_FILE.read_text())
+            if isinstance(data, dict):
+                return data
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {}
+
+
+def _write_presets(presets: dict) -> None:
+    RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+    CHANNEL_MAP_PRESETS_FILE.write_text(json.dumps(presets, indent=2))
+
+
+def list_channel_map_presets() -> list:
+    """Names of saved channel-map presets, alphabetical."""
+    return sorted(_read_presets().keys())
+
+
+def save_channel_map_preset(name: str, entries: list) -> dict:
+    """Save (or overwrite) a named preset from the given entries - this only
+    stores the preset, it does not make it the active map (see
+    apply_channel_map_preset). Validated/sanitized the same way
+    write_channel_map() validates the active map."""
+    if not isinstance(entries, list) or len(entries) != CHANNELS:
+        raise RecorderError(f"channel map must have exactly {CHANNELS} entries")
+    safe_name = _sanitize_preset_name(name)
+    sanitized = [_sanitize_channel_entry(e) for e in entries]
+    presets = _read_presets()
+    presets[safe_name] = sanitized
+    _write_presets(presets)
+    return {"name": safe_name, "entries": sanitized}
+
+
+def apply_channel_map_preset(name: str) -> list:
+    """Make a saved preset the active channel map - what mixdowns actually
+    use. This goes through write_channel_map(), so it also bumps the active
+    map's mtime and invalidates every recording's cached mixdown, same as
+    editing the map by hand would."""
+    presets = _read_presets()
+    if name not in presets:
+        raise RecorderError(f"no such preset: {name}")
+    return write_channel_map(presets[name])
+
+
+def delete_channel_map_preset(name: str) -> None:
+    presets = _read_presets()
+    if name not in presets:
+        raise RecorderError(f"no such preset: {name}")
+    del presets[name]
+    _write_presets(presets)
 
 
 def start() -> dict:
@@ -623,6 +693,14 @@ def main():
     cm_sub.add_parser("show")
     cm_set_p = cm_sub.add_parser("set")
     cm_set_p.add_argument("file", help="path to a JSON file with the full channel map")
+    cm_sub.add_parser("preset-list")
+    cm_preset_save_p = cm_sub.add_parser("preset-save")
+    cm_preset_save_p.add_argument("name")
+    cm_preset_save_p.add_argument("file", help="path to a JSON file with the full channel map")
+    cm_preset_apply_p = cm_sub.add_parser("preset-apply")
+    cm_preset_apply_p.add_argument("name")
+    cm_preset_delete_p = cm_sub.add_parser("preset-delete")
+    cm_preset_delete_p.add_argument("name")
     sub.add_parser("venue-mode")
     sub.add_parser("home-mode")
 
@@ -648,6 +726,16 @@ def main():
             elif args.cm_command == "set":
                 entries = json.loads(Path(args.file).read_text())
                 print(json.dumps(write_channel_map(entries), indent=2))
+            elif args.cm_command == "preset-list":
+                print(json.dumps(list_channel_map_presets(), indent=2))
+            elif args.cm_command == "preset-save":
+                entries = json.loads(Path(args.file).read_text())
+                print(json.dumps(save_channel_map_preset(args.name, entries), indent=2))
+            elif args.cm_command == "preset-apply":
+                print(json.dumps(apply_channel_map_preset(args.name), indent=2))
+            elif args.cm_command == "preset-delete":
+                delete_channel_map_preset(args.name)
+                print(f"deleted preset: {args.name}")
         elif args.command == "venue-mode":
             switch_network("venue")
             print("switched to venue AP")

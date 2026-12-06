@@ -260,6 +260,55 @@ class ChannelMapRoutesTests(WebUITestCase):
         self.assertEqual(status, 400)
 
 
+class ChannelMapPresetRoutesTests(WebUITestCase):
+    @patch("webui.recorder.list_channel_map_presets")
+    def test_get_presets_proxies_recorder(self, mock_list):
+        mock_list.return_value = ["Acoustic", "Full Band"]
+        status, body = self._json_request("/channel-map/presets")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"names": ["Acoustic", "Full Band"]})
+
+    @patch("webui.recorder.save_channel_map_preset")
+    def test_post_presets_saves_name_and_entries(self, mock_save):
+        mock_save.return_value = {"name": "Full Band", "entries": [{"label": "Kick"}]}
+        body = json.dumps({"name": "Full Band", "entries": [{"label": "Kick"}]}).encode()
+        status, resp_body = self._json_request("/channel-map/presets", method="POST", data=body)
+        self.assertEqual(status, 200)
+        self.assertEqual(resp_body, {"name": "Full Band", "entries": [{"label": "Kick"}]})
+        mock_save.assert_called_once_with("Full Band", [{"label": "Kick"}])
+
+    @patch("webui.recorder.save_channel_map_preset", side_effect=recorder.RecorderError("preset name must contain at least one letter, digit, space, '-' or '_'"))
+    def test_post_invalid_preset_name_returns_400(self, mock_save):
+        body = json.dumps({"name": "!!!", "entries": []}).encode()
+        status, resp_body = self._json_request("/channel-map/presets", method="POST", data=body)
+        self.assertEqual(status, 400)
+
+    @patch("webui.recorder.apply_channel_map_preset")
+    def test_post_apply_decodes_name_and_returns_map(self, mock_apply):
+        mock_apply.return_value = [{"label": "Kick"}]
+        status, body = self._json_request("/channel-map/presets/Full%20Band/apply", method="POST", data=b"")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, [{"label": "Kick"}])
+        mock_apply.assert_called_once_with("Full Band")
+
+    @patch("webui.recorder.apply_channel_map_preset", side_effect=recorder.RecorderError("no such preset: Missing"))
+    def test_post_apply_missing_preset_returns_400(self, mock_apply):
+        status, body = self._json_request("/channel-map/presets/Missing/apply", method="POST", data=b"")
+        self.assertEqual(status, 400)
+
+    @patch("webui.recorder.delete_channel_map_preset")
+    def test_delete_preset_decodes_name(self, mock_delete):
+        status, body = self._json_request("/channel-map/presets/Full%20Band", method="DELETE")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"status": "deleted"})
+        mock_delete.assert_called_once_with("Full Band")
+
+    @patch("webui.recorder.delete_channel_map_preset", side_effect=recorder.RecorderError("no such preset: Missing"))
+    def test_delete_missing_preset_returns_400(self, mock_delete):
+        status, body = self._json_request("/channel-map/presets/Missing", method="DELETE")
+        self.assertEqual(status, 400)
+
+
 class NetworkSwitchTests(WebUITestCase):
     @patch("webui.threading.Timer")
     def test_venue_mode_replies_immediately_and_schedules_switch(self, mock_timer_cls):

@@ -32,14 +32,17 @@ class RecorderTestCase(unittest.TestCase):
         self._orig_recordings_dir = recorder.RECORDINGS_DIR
         self._orig_state_file = recorder.STATE_FILE
         self._orig_channel_map_file = recorder.CHANNEL_MAP_FILE
+        self._orig_channel_map_presets_file = recorder.CHANNEL_MAP_PRESETS_FILE
         recorder.RECORDINGS_DIR = self.tmp_path
         recorder.STATE_FILE = self.tmp_path / ".recorder_state.json"
         recorder.CHANNEL_MAP_FILE = self.tmp_path / ".channel_map.json"
+        recorder.CHANNEL_MAP_PRESETS_FILE = self.tmp_path / ".channel_map_presets.json"
 
     def tearDown(self):
         recorder.RECORDINGS_DIR = self._orig_recordings_dir
         recorder.STATE_FILE = self._orig_state_file
         recorder.CHANNEL_MAP_FILE = self._orig_channel_map_file
+        recorder.CHANNEL_MAP_PRESETS_FILE = self._orig_channel_map_presets_file
         self._tmpdir.cleanup()
 
     def _touch(self, name, mtime_offset=0):
@@ -550,6 +553,61 @@ class ChannelMapTests(RecorderTestCase):
 
     def test_sanitize_label_truncates(self):
         self.assertEqual(len(recorder._sanitize_label("a" * 100)), recorder.MAX_NAME_LENGTH)
+
+
+class ChannelMapPresetTests(RecorderTestCase):
+    def test_list_empty_when_none_saved(self):
+        self.assertEqual(recorder.list_channel_map_presets(), [])
+
+    def test_save_then_list_and_appears_sorted(self):
+        recorder.save_channel_map_preset("Zebra", recorder.default_channel_map())
+        recorder.save_channel_map_preset("Acoustic", recorder.default_channel_map())
+        self.assertEqual(recorder.list_channel_map_presets(), ["Acoustic", "Zebra"])
+
+    def test_save_sanitizes_entries_and_name(self):
+        entries = recorder.default_channel_map()
+        entries[0]["label"] = "Kick"
+        entries[0]["gain_db"] = 999
+        result = recorder.save_channel_map_preset("  Full Band!!  ", entries)
+        self.assertEqual(result["name"], "Full Band")
+        self.assertEqual(result["entries"][0]["label"], "Kick")
+        self.assertEqual(result["entries"][0]["gain_db"], recorder.GAIN_DB_RANGE[1])
+
+    def test_save_rejects_blank_name(self):
+        with self.assertRaises(recorder.RecorderError):
+            recorder.save_channel_map_preset("!!!", recorder.default_channel_map())
+
+    def test_save_rejects_wrong_length(self):
+        with self.assertRaises(recorder.RecorderError):
+            recorder.save_channel_map_preset("Test", recorder.default_channel_map()[:-1])
+
+    def test_save_overwrites_existing_preset(self):
+        recorder.save_channel_map_preset("Test", recorder.default_channel_map())
+        entries = recorder.default_channel_map()
+        entries[0]["label"] = "Overwritten"
+        recorder.save_channel_map_preset("Test", entries)
+        self.assertEqual(recorder.list_channel_map_presets(), ["Test"])
+
+    def test_apply_makes_preset_the_active_map(self):
+        entries = recorder.default_channel_map()
+        entries[0]["label"] = "Kick"
+        recorder.save_channel_map_preset("Full Band", entries)
+        applied = recorder.apply_channel_map_preset("Full Band")
+        self.assertEqual(applied[0]["label"], "Kick")
+        self.assertEqual(recorder.read_channel_map()[0]["label"], "Kick")
+
+    def test_apply_missing_preset_raises(self):
+        with self.assertRaises(recorder.RecorderError):
+            recorder.apply_channel_map_preset("No Such Preset")
+
+    def test_delete_removes_preset(self):
+        recorder.save_channel_map_preset("Test", recorder.default_channel_map())
+        recorder.delete_channel_map_preset("Test")
+        self.assertEqual(recorder.list_channel_map_presets(), [])
+
+    def test_delete_missing_preset_raises(self):
+        with self.assertRaises(recorder.RecorderError):
+            recorder.delete_channel_map_preset("No Such Preset")
 
 
 class BuildMixdownFiltergraphTests(unittest.TestCase):

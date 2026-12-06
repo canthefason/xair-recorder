@@ -207,6 +207,30 @@ would be solving a problem ("is `libmp3lame` present") a one-line
 pre-deploy check (`ffmpeg -encoders | grep mp3`, see README) already
 covers for the overwhelming majority of real ffmpeg installs.
 
+### Named presets for the channel map
+
+"One global map" (above) assumes the routing is fixed - true most of the
+time, but not always: the same mixer might be routed for a full band one
+night and a stripped-down acoustic duo the next. Rather than complicating
+the single active map with a per-recording override (which would mean
+every recording needs to remember which variant it used, undermining the
+whole "set it once" simplicity), presets are a separate, named store of
+*saved* maps (`.channel_map_presets.json`, a `{name: [entries...]}` dict,
+same dotfile convention as everything else) that a user explicitly
+switches the *active* map to.
+
+`save_channel_map_preset()`/`apply_channel_map_preset()`/
+`delete_channel_map_preset()` are deliberately thin: saving just writes
+into the presets dict (doesn't touch the active map), and applying a
+preset is nothing more than `write_channel_map(presets[name])` - it
+reuses the active map's own validation/sanitization and, importantly, its
+mtime-bump, so switching presets invalidates every recording's cached
+mixdown exactly the same way hand-editing the map would (see above) - no
+separate cache-invalidation rule needed for this feature. A preset name
+goes through the same sanitizer as a channel label (`_sanitize_label`),
+plus one addition: unlike a label, a blank name is rejected rather than
+allowed, since an unidentifiable preset isn't useful to anyone.
+
 ## Renaming after the fact, not naming up front
 
 There's no way to name a recording before or while it's running - by the
