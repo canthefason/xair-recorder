@@ -63,6 +63,16 @@ MAX_NAME_LENGTH = 50
 # timestamp recordings are expected to sort by.
 RECORDING_STEM_RE = re.compile(r"^xair-(\d{8}-\d{6})(?:-.*)?$")
 
+# A global, reusable map of channel number -> {label, gain, pan, EQ,
+# include}, edited once in the web UI and used by every mixdown - see
+# read_channel_map()/write_channel_map() and ARCHITECTURE.md.
+CHANNEL_MAP_FILE = RECORDINGS_DIR / ".channel_map.json"
+LABEL_SANITIZE_RE = re.compile(r"[^A-Za-z0-9_\- ]+")
+GAIN_DB_RANGE = (-24.0, 24.0)
+PAN_RANGE = (-1.0, 1.0)
+HIGH_PASS_RANGE_HZ = (0, 2000)  # 0 = disabled
+LOW_PASS_RANGE_HZ = (0, 20000)  # 0 = disabled
+
 
 class RecorderError(Exception):
     pass
@@ -123,6 +133,69 @@ def _sanitize_recording_name(name: str) -> str:
     if not cleaned:
         raise RecorderError("recording name must contain at least one letter, digit, '-' or '_'")
     return cleaned[:MAX_NAME_LENGTH]
+
+
+def _sanitize_label(text) -> str:
+    """Sanitize a channel label: unlike _sanitize_recording_name (which
+    produces a filename fragment), a label is just UI text - spaces are
+    kept as-is rather than collapsed to hyphens, and an empty/unusable
+    result is fine (an unlabeled channel is the common case), not an
+    error."""
+    cleaned = LABEL_SANITIZE_RE.sub(" ", str(text or "")).strip()
+    return cleaned[:MAX_NAME_LENGTH]
+
+
+def _clamp(value, lo, hi):
+    return max(lo, min(hi, value))
+
+
+def default_channel_map() -> list:
+    """One entry per channel, all defaults - what a fresh install starts
+    with before anyone has labeled anything."""
+    return [_sanitize_channel_entry({}) for _ in range(CHANNELS)]
+
+
+def _sanitize_channel_entry(entry: dict) -> dict:
+    """Clamp/validate one channel's settings. Never raises on out-of-range
+    numbers (e.g. a stale save from before CHANNELS changed) - clamps
+    instead, since a channel map is a convenience, not something that
+    should block a mixdown over a bad gain value."""
+    if not isinstance(entry, dict):
+        entry = {}
+    return {
+        "label": _sanitize_label(entry.get("label", "")),
+        "include": bool(entry.get("include", True)),
+        "gain_db": _clamp(float(entry.get("gain_db", 0.0) or 0.0), *GAIN_DB_RANGE),
+        "pan": _clamp(float(entry.get("pan", 0.0) or 0.0), *PAN_RANGE),
+        "high_pass_hz": int(_clamp(float(entry.get("high_pass_hz", 0) or 0), *HIGH_PASS_RANGE_HZ)),
+        "low_pass_hz": int(_clamp(float(entry.get("low_pass_hz", 0) or 0), *LOW_PASS_RANGE_HZ)),
+    }
+
+
+def read_channel_map() -> list:
+    """Load the saved global channel map, falling back to CHANNELS defaults
+    if none was ever saved, the file is corrupt, or it was saved for a
+    different channel count (e.g. XAIR_CHANNELS changed since)."""
+    if CHANNEL_MAP_FILE.exists():
+        try:
+            data = json.loads(CHANNEL_MAP_FILE.read_text())
+            if isinstance(data, list) and len(data) == CHANNELS:
+                return [_sanitize_channel_entry(e) for e in data]
+        except (json.JSONDecodeError, OSError, TypeError, ValueError):
+            pass
+    return default_channel_map()
+
+
+def write_channel_map(entries: list) -> list:
+    """Validate and persist a full CHANNELS-length channel map. Returns the
+    sanitized version actually saved, so the caller (the web UI) can
+    reflect any clamping back immediately without a second read."""
+    if not isinstance(entries, list) or len(entries) != CHANNELS:
+        raise RecorderError(f"channel map must have exactly {CHANNELS} entries")
+    sanitized = [_sanitize_channel_entry(e) for e in entries]
+    RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+    CHANNEL_MAP_FILE.write_text(json.dumps(sanitized, indent=2))
+    return sanitized
 
 
 def start() -> dict:
@@ -276,10 +349,11 @@ def rename_recording(old_name: str, new_label: str = None) -> str:
     prefix fixed, so renaming never changes the order recordings sort in.
     Pass new_label=None (or "") to clear a label back to just the timestamp.
 
-    Any cached per-channel split or zip bundle for the old name is dropped
-    rather than renamed along with it - they're cheap to regenerate under
-    the new name on the next Split/Zip click, which is simpler than keeping
-    every file inside them in sync with a new stem."""
+    Any cached per-channel split, zip bundle, or mixdown for the old name
+    is dropped rather than renamed along with it - they're cheap to
+    regenerate under the new name on the next Split/Zip/Mixdown click,
+    which is simpler than keeping every file inside them in sync with a
+    new stem."""
     safe_old = Path(old_name).name
     old_path = RECORDINGS_DIR / safe_old
     if safe_old != old_name or old_path.suffix.lower() != ".wav" or not old_path.is_file():
@@ -309,6 +383,9 @@ def rename_recording(old_name: str, new_label: str = None) -> str:
     zip_path = RECORDINGS_DIR / f"{old_stem}-channels.zip"
     if zip_path.is_file():
         zip_path.unlink()
+    mix_path = RECORDINGS_DIR / f"{old_stem}-mix.mp3"
+    if mix_path.is_file():
+        mix_path.unlink()
 
     return new_path.name
 
@@ -320,7 +397,7 @@ def resolve_recording_path(rel_path: str) -> Path:
     base = RECORDINGS_DIR.resolve()
     candidate = (base / rel_path).resolve()
     if (not candidate.is_relative_to(base)
-            or candidate.suffix.lower() not in (".wav", ".zip")
+            or candidate.suffix.lower() not in (".wav", ".zip", ".mp3")
             or not candidate.is_file()):
         raise RecorderError(f"recording not found: {rel_path}")
     return candidate
@@ -431,6 +508,98 @@ def zip_recording(name: str) -> str:
     return str(zip_path.relative_to(RECORDINGS_DIR))
 
 
+def build_mixdown_filtergraph(channel_map: list, channels: int = CHANNELS) -> str:
+    """Build the ffmpeg -filter_complex graph for a basic stereo mixdown
+    from channel_map: pure string-building, no I/O, so it's fully testable
+    without ffmpeg. Reuses the same `pan=mono|c0=c<N>` channel-extraction
+    technique as split_channels() (not `channelsplit`, which needs a named
+    channel layout - risky for an arbitrary count like 18) feeding
+    per-channel highpass/lowpass/gain/pan into one amix, then loudnorm.
+
+    Raises RecorderError if every channel is excluded (amix with 0 inputs
+    is a guaranteed, cryptic ffmpeg failure otherwise)."""
+    mix_pads = []
+    chains = []
+    for i in range(channels):
+        entry = channel_map[i] if i < len(channel_map) else _sanitize_channel_entry({})
+        if not entry.get("include", True):
+            continue
+
+        raw_pad = f"raw{i}"
+        chains.append(f"[0:a]pan=mono|c0=c{i}[{raw_pad}]")
+
+        steps = [f"[{raw_pad}]"]
+        filters = []
+        if entry.get("high_pass_hz"):
+            filters.append(f"highpass=f={entry['high_pass_hz']}")
+        if entry.get("low_pass_hz"):
+            filters.append(f"lowpass=f={entry['low_pass_hz']}")
+        filters.append(f"volume={entry.get('gain_db', 0.0)}dB")
+        pan = entry.get("pan", 0.0)
+        left = 1 - max(0.0, pan)
+        right = 1 + min(0.0, pan)
+        filters.append(f"pan=stereo|c0={left}*c0|c1={right}*c0")
+
+        mix_pad = f"m{i}"
+        chains.append("".join(steps) + ",".join(filters) + f"[{mix_pad}]")
+        mix_pads.append(mix_pad)
+
+    if not mix_pads:
+        raise RecorderError("no channels are included in the mix - check the channel map")
+
+    inputs_str = "".join(f"[{p}]" for p in mix_pads)
+    chains.append(f"{inputs_str}amix=inputs={len(mix_pads)}:normalize=0[mixed]")
+    chains.append("[mixed]loudnorm=I=-16:TP=-1.5:LRA=11[out]")
+    return ";".join(chains)
+
+
+def build_mixdown_command(src: Path, out_path: Path, channel_map: list) -> list:
+    filtergraph = build_mixdown_filtergraph(channel_map, CHANNELS)
+    return [
+        "ffmpeg", "-y", "-i", str(src),
+        "-filter_complex", filtergraph,
+        "-map", "[out]",
+        "-c:a", "libmp3lame", "-q:a", "2",
+        str(out_path),
+    ]
+
+
+def mixdown_channels(wav_path: str, out_path: str = None) -> str:
+    """Run the single-pass ffmpeg mixdown for wav_path using the current
+    saved global channel map, producing one stereo MP3."""
+    src = Path(wav_path)
+    if not src.exists():
+        raise RecorderError(f"file not found: {src}")
+    out = Path(out_path) if out_path else src.parent / f"{src.stem}-mix.mp3"
+    channel_map = read_channel_map()
+    cmd = build_mixdown_command(src, out, channel_map)
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RecorderError(f"ffmpeg failed producing mixdown: {result.stderr.strip()[-500:]}")
+    return str(out)
+
+
+def mixdown_recording(name: str) -> str:
+    """Mix a top-level recording to stereo MP3 using the current channel
+    map, reusing a previous mixdown if it's already newer than BOTH the
+    source recording AND the channel map - re-saving the map must
+    invalidate every recording's cached mixdown, not just the one most
+    recently viewed, unlike split/zip which only key off the source file."""
+    safe_name = Path(name).name
+    file_path = RECORDINGS_DIR / safe_name
+    if safe_name != name or file_path.suffix.lower() != ".wav" or not file_path.is_file():
+        raise RecorderError(f"recording not found: {name}")
+
+    out_path = RECORDINGS_DIR / f"{file_path.stem}-mix.mp3"
+    source_mtime = file_path.stat().st_mtime
+    map_mtime = CHANNEL_MAP_FILE.stat().st_mtime if CHANNEL_MAP_FILE.exists() else 0
+    if out_path.is_file() and out_path.stat().st_mtime >= max(source_mtime, map_mtime):
+        return out_path.name
+
+    mixdown_channels(str(file_path), str(out_path))
+    return out_path.name
+
+
 def main():
     parser = argparse.ArgumentParser(description="X Air multitrack recorder control")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -446,6 +615,14 @@ def main():
     rename_p = sub.add_parser("rename")
     rename_p.add_argument("file")
     rename_p.add_argument("--name", help="new label; omit to clear back to just the timestamp")
+    mixdown_p = sub.add_parser("mixdown")
+    mixdown_p.add_argument("file")
+    mixdown_p.add_argument("--out")
+    cm_p = sub.add_parser("channel-map")
+    cm_sub = cm_p.add_subparsers(dest="cm_command", required=True)
+    cm_sub.add_parser("show")
+    cm_set_p = cm_sub.add_parser("set")
+    cm_set_p.add_argument("file", help="path to a JSON file with the full channel map")
     sub.add_parser("venue-mode")
     sub.add_parser("home-mode")
 
@@ -463,6 +640,14 @@ def main():
             print(zip_channels(args.file, args.out_dir))
         elif args.command == "rename":
             print(rename_recording(args.file, args.name))
+        elif args.command == "mixdown":
+            print(mixdown_channels(args.file, args.out))
+        elif args.command == "channel-map":
+            if args.cm_command == "show":
+                print(json.dumps(read_channel_map(), indent=2))
+            elif args.cm_command == "set":
+                entries = json.loads(Path(args.file).read_text())
+                print(json.dumps(write_channel_map(entries), indent=2))
         elif args.command == "venue-mode":
             switch_network("venue")
             print("switched to venue AP")

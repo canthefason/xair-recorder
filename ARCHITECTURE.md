@@ -147,6 +147,66 @@ e.g. detection broke) both fail open to "include everything" — the zip is
 for convenience, not the only copy, but it should never end up missing
 something that was actually recorded.
 
+## One-click stereo mixdown from a global channel map
+
+Manually mixing 18 channels in a DAW just to get something listenable
+after every rehearsal defeats the point of a no-laptop recorder. The
+channel map (`read_channel_map()`/`write_channel_map()`, persisted as
+`.channel_map.json` next to `.recorder_state.json` - same dotfile
+convention) lets the label/gain/pan/EQ/include settings for each channel
+be set **once**, globally, rather than per recording - the band's stage
+routing (channel 1 is always the kick, etc.) doesn't change rehearsal to
+rehearsal, so there's no reason to ask for it more than once. A saved map
+with the wrong number of entries (e.g. after switching `XAIR_CHANNELS` for
+a different X-Air device) is treated the same as no map at all and falls
+back to defaults, rather than erroring.
+
+`build_mixdown_filtergraph()` is a pure function (channel map in, an
+ffmpeg `-filter_complex` string out - no I/O) so it's fully unit-testable
+without ffmpeg installed, same spirit as the command-inspection tests for
+`split_channels()`. It reuses that function's already-proven
+`pan=mono|c0=c<N>` channel-extraction technique rather than ffmpeg's
+`channelsplit` filter, which needs a named channel layout - risky for an
+arbitrary count like 18 on an unverified ffmpeg build, whereas `pan` is
+already known to work in production. Each included channel gets its own
+`highpass`/`lowpass`/`volume`/`pan` chain; excluded channels get no
+extraction node at all (not just "muted" - genuinely absent from the
+graph). All included channels feed one `amix` (with `normalize=0`, so an
+18-input mix isn't auto-attenuated quieter than a 2-input one for no
+reason) and then `loudnorm`, so the output doesn't need manual level
+matching either. The pan law is deliberately simple/linear (not
+constant-power) - "basic by design," matching the whole feature's goal of
+"good enough to listen to," not a mixing engine.
+
+This was a real trade-off, not an unconsidered default: the alternative is
+reusing `split_channels()` to get 18 mono files (already proven, one
+ffmpeg process each) and then a *second* ffmpeg pass that mixes those
+files together. That two-pass approach is probably more robust on
+constrained hardware (each step is simpler, at the cost of temporary disk
+space and a second process launch) and is the fallback to switch to if
+real-hardware timing/stability on a long multi-channel recording turns out
+worse than expected with the single-filtergraph approach. Likewise,
+`loudnorm` here runs single-pass (less accurate than ffmpeg's two-pass
+mode, which needs a first analysis pass feeding measured stats into a
+second invocation) - acceptable for "basic," not something to "fix" later
+without re-reading why single-pass was chosen.
+
+`mixdown_recording()` wraps this with the same mtime-based cache as
+`zip_recording()` (`<stem>-mix.mp3`, skip regenerating if already newer
+than the source) - **with one addition**: the cache is also invalidated by
+the channel map's own mtime, not just the source recording's. Re-saving
+the global map has to invalidate every recording's cached mixdown, not
+just whichever one is currently being viewed, since the map's whole point
+is being shared across all of them.
+
+MP3 (`libmp3lame`) was picked over WAV for the mixdown output purely for
+size/shareability (easy to send to bandmates); if a given ffmpeg build
+lacks that encoder, the ffmpeg failure surfaces as a normal
+`RecorderError` - no silent fallback format is implemented, since that
+would be solving a problem ("is `libmp3lame` present") a one-line
+pre-deploy check (`ffmpeg -encoders | grep mp3`, see README) already
+covers for the overwhelming majority of real ffmpeg installs.
+
 ## Renaming after the fact, not naming up front
 
 There's no way to name a recording before or while it's running - by the
@@ -162,11 +222,11 @@ so renaming (possibly more than once) never changes the order recordings
 sort in. The label goes through the same `_sanitize_recording_name()` used
 elsewhere, and a blank label clears it back to just the timestamp.
 
-A recording's cached channel-split folder and zip bundle (if any) are
-dropped, not renamed, since the files inside them bake in the *old* stem -
-keeping those in sync would mean renaming every file inside the split
-folder too. Simpler to just let the next Split/Zip click regenerate them
-under the new name.
+A recording's cached channel-split folder, zip bundle, and mixdown (if
+any) are dropped, not renamed, since the files inside/behind them bake in
+the *old* stem - keeping those in sync would mean renaming every file
+inside the split folder too. Simpler to just let the next
+Split/Zip/Mixdown click regenerate them under the new name.
 
 ## WiFi mode switching (venue vs. home)
 

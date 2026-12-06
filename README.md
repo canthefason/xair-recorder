@@ -44,7 +44,12 @@ This project is intentionally minimal: capture, browse, download, done.
   live status, browse/download/rename/delete recordings, split a recording
   into per-channel mono files on demand, or download all of them bundled
   into a single zip (channels with no detected signal are left out).
-- CLI, for scripting or SSH use: `python3 recorder.py start|stop|status|split|rename`.
+- A global channel map (label, gain, pan, basic high/low-pass EQ,
+  include/exclude per channel, edited once in the web UI) and a one-click
+  "Mixdown" button that uses it to produce a single loudness-normalized
+  stereo MP3 from any recording — no DAW needed just to get something
+  listenable back.
+- CLI, for scripting or SSH use: `python3 recorder.py start|stop|status|split|rename|mixdown|channel-map`.
 - Self-hosted WiFi access point mode for use in places with no existing
   network (e.g. a venue), switchable at runtime without editing any config.
 - Runs as a `systemd` service, auto-starting on boot.
@@ -53,7 +58,11 @@ This project is intentionally minimal: capture, browse, download, done.
 
 - Linux with ALSA (`arecord`) and the mixer's USB cable plugged in — check
   `arecord -l` lists a card matching your mixer's name.
-- `ffmpeg` (for the channel-split feature).
+- `ffmpeg` (for the channel-split and mixdown features). The mixdown
+  feature specifically needs an ffmpeg build with `libmp3lame` support —
+  check with `ffmpeg -encoders | grep mp3` before relying on it; if it's
+  missing, Mixdown fails with a clear error rather than silently falling
+  back to another format.
 - `python3` (stdlib only, no `pip install` needed).
 - `systemd`, to run it as a service.
 - `NetworkManager` + a WiFi adapter that supports AP mode, if you want the
@@ -143,8 +152,29 @@ touched, so recordings keep sorting in the order they were made no matter
 what they're named (or renamed again later). Anything other than
 letters/digits/`-`/`_` in the name (spaces, punctuation) is collapsed to a
 hyphen; renaming with a blank name clears the label back to just the
-timestamp. Renaming drops any cached channel-split/zip for that recording
-(they're cheap to regenerate on the next Split/Zip click).
+timestamp. Renaming drops any cached channel-split/zip/mixdown for that
+recording (they're cheap to regenerate on the next Split/Zip/Mixdown
+click).
+
+### Getting a quick stereo mix
+
+Label what each channel is (Kick, Snare, Guitar, Lead Vocal, ...) once in
+the "Channel Map" section of the web UI, set a rough gain/pan/high-pass/
+low-pass per channel if you like, exclude any channels you don't want in
+the mix (click tracks, talkback), and hit Save. That map is global and
+reused for every recording — there's no need to redo it each rehearsal
+unless your routing actually changes.
+
+Then click "Mixdown" on any recording (or run
+`python3 recorder.py mixdown /path/to/xair-20260913-120000.wav`) to produce
+a single loudness-normalized stereo MP3 using that map — one ffmpeg pass,
+cached the same way Split/Zip are (re-running Mixdown without changing
+anything is near-instant; changing the channel map or the recording
+invalidates the cache). This is deliberately basic — gain, pan, a simple
+high-pass/low-pass per channel, then normalize — not a substitute for real
+mixing, just enough to get something immediately listenable without
+opening a DAW. For a long show this can take a few minutes; the button
+shows "Mixing..." until it's done.
 
 ## Venue mode (no network available)
 

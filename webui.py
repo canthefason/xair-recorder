@@ -44,7 +44,8 @@ PAGE = """<!doctype html>
   .rec-row .actions button.del,
   .rec-row .actions button.split-btn,
   .rec-row .actions button.zip-btn,
-  .rec-row .actions button.rename-btn {
+  .rec-row .actions button.rename-btn,
+  .rec-row .actions button.mixdown-btn {
     display: inline-block;
     box-sizing: border-box;
     text-decoration: none;
@@ -64,10 +65,21 @@ PAGE = """<!doctype html>
   .rec-row .actions button.zip-btn { background: #00695c !important; }
   .rec-row .actions button.zip-btn:disabled { background: #80cbc4 !important; cursor: default; }
   .rec-row .actions button.rename-btn { background: #ef6c00 !important; }
+  .rec-row .actions button.mixdown-btn { background: #ad1457 !important; }
+  .rec-row .actions button.mixdown-btn:disabled { background: #e1bee7 !important; cursor: default; }
   .rec-row .actions button.del { background: #c62828 !important; }
   .channels-list { margin: 0 0 0.6rem 0; padding-left: 0.6rem; border-left: 2px solid #ddd; }
   .channels-list .ch-row { display: flex; justify-content: space-between; padding: 0.2rem 0; font-size: 0.85rem; }
   .channels-list a { color: #1565c0; text-decoration: none; }
+  #channel-map { text-align: left; }
+  .ch-map-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid #ddd; font-size: 0.85rem; }
+  .ch-map-row .ch-num { font-weight: 600; width: 2.2rem; flex-shrink: 0; }
+  .ch-map-row .ch-label { flex: 1 1 8rem; min-width: 6rem; padding: 0.3rem; box-sizing: border-box; }
+  .ch-map-row label { display: flex; align-items: center; gap: 0.25rem; white-space: nowrap; }
+  .ch-map-row input[type="number"] { width: 4rem; box-sizing: border-box; padding: 0.2rem; }
+  .ch-map-row input[type="range"] { width: 5rem; }
+  #save-map-btn { font-size: 0.9rem; padding: 0.4rem 0.8rem; margin-left: 0.5rem; border-radius: 0.4rem; border: none; color: white; background: #2e7d32; cursor: pointer; }
+  #save-map-btn:disabled { background: #9e9e9e; opacity: 0.6; cursor: default; }
 </style>
 <img id="logo" src="/logo.svg" alt="X Air Recorder" onerror="this.style.display='none'">
 <h1>X Air Recorder</h1>
@@ -77,6 +89,8 @@ PAGE = """<!doctype html>
 <button class="net" onclick="switchNetwork('venue')">Switch to Venue AP</button>
 <button class="net" onclick="switchNetwork('home')">Switch to Home WiFi</button>
 <div id="status">loading...</div>
+<h2>Channel Map <button id="save-map-btn" onclick="saveChannelMap()">Save</button></h2>
+<div id="channel-map">loading...</div>
 <h2>Recordings</h2>
 <div id="recordings">loading...</div>
 <script>
@@ -124,6 +138,51 @@ async function refresh() {
   document.getElementById('start').disabled = data.recording;
   document.getElementById('stop').disabled = !data.recording;
 }
+function renderChannelMap(entries) {
+  const el = document.getElementById('channel-map');
+  el.innerHTML = entries.map((ch, i) => `
+    <div class="ch-map-row" data-ch="${i}">
+      <span class="ch-num">Ch ${i + 1}</span>
+      <input class="ch-label" placeholder="Label" value="${escapeHtml(ch.label)}">
+      <label><input type="checkbox" class="ch-include" ${ch.include ? 'checked' : ''}> On</label>
+      <label>Gain <input type="number" class="ch-gain" value="${ch.gain_db}" step="0.5"> dB</label>
+      <label>Pan <input type="range" class="ch-pan" min="-1" max="1" step="0.1" value="${ch.pan}"></label>
+      <label>HP <input type="number" class="ch-hp" value="${ch.high_pass_hz}"> Hz</label>
+      <label>LP <input type="number" class="ch-lp" value="${ch.low_pass_hz}"> Hz</label>
+    </div>
+  `).join('');
+}
+async function loadChannelMap() {
+  const res = await fetch('/channel-map');
+  renderChannelMap(await res.json());
+}
+async function saveChannelMap() {
+  const rows = document.querySelectorAll('#channel-map .ch-map-row');
+  const entries = Array.from(rows).map(row => ({
+    label: row.querySelector('.ch-label').value,
+    include: row.querySelector('.ch-include').checked,
+    gain_db: parseFloat(row.querySelector('.ch-gain').value) || 0,
+    pan: parseFloat(row.querySelector('.ch-pan').value) || 0,
+    high_pass_hz: parseInt(row.querySelector('.ch-hp').value, 10) || 0,
+    low_pass_hz: parseInt(row.querySelector('.ch-lp').value, 10) || 0,
+  }));
+  const btn = document.getElementById('save-map-btn');
+  btn.disabled = true;
+  btn.textContent = 'Saving...';
+  try {
+    const res = await fetch('/channel-map', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entries),
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || 'save failed'); return; }
+    renderChannelMap(data);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Save';
+  }
+}
 function formatBytes(n) {
   return (n / (1024 * 1024)).toFixed(1) + ' MB';
 }
@@ -156,6 +215,7 @@ async function refreshRecordings() {
         <button class="split-btn" data-name="${escapeHtml(f.name)}">Split channels</button>
         <button class="zip-btn" data-name="${escapeHtml(f.name)}">Zip channels</button>
         <button class="rename-btn" data-name="${escapeHtml(f.name)}">Rename</button>
+        <button class="mixdown-btn" data-name="${escapeHtml(f.name)}">Mixdown</button>
         <button class="del" data-name="${escapeHtml(f.name)}">Delete</button>
       </span>
     </div>
@@ -211,6 +271,21 @@ document.getElementById('recordings').addEventListener('click', async (e) => {
     refreshRecordings();
     return;
   }
+  if (e.target.matches('.mixdown-btn')) {
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = 'Mixing...';
+    try {
+      const res = await fetch(`/recordings/${encodeURIComponent(name)}/mixdown`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) { alert(data.error || 'mixdown failed'); return; }
+      window.location.href = `/recordings/${encodeURIComponent(data.file)}`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Mixdown';
+    }
+    return;
+  }
   if (!e.target.matches('.del')) return;
   if (!confirm(`Delete ${name}? This cannot be undone.`)) return;
   const res = await fetch(`/recordings/${encodeURIComponent(name)}`, { method: 'DELETE' });
@@ -220,6 +295,7 @@ document.getElementById('recordings').addEventListener('click', async (e) => {
 });
 refresh();
 refreshRecordings();
+loadChannelMap();
 setInterval(refresh, 2000);
 setInterval(refreshRecordings, 5000);
 </script>
@@ -254,6 +330,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(recorder.status())
         elif self.path == "/recordings":
             self._json(recorder.list_recordings())
+        elif self.path == "/channel-map":
+            self._json(recorder.read_channel_map())
         elif self.path.startswith("/recordings/"):
             self._serve_recording(unquote(self.path[len("/recordings/"):]))
         elif self.path == "/logo.svg":
@@ -277,7 +355,13 @@ class Handler(BaseHTTPRequestHandler):
         except recorder.RecorderError as exc:
             self._json({"error": str(exc)}, 404)
             return
-        content_type = "application/zip" if file_path.suffix.lower() == ".zip" else "audio/wav"
+        suffix = file_path.suffix.lower()
+        if suffix == ".zip":
+            content_type = "application/zip"
+        elif suffix == ".mp3":
+            content_type = "audio/mpeg"
+        else:
+            content_type = "audio/wav"
         size = file_path.stat().st_size
         self.send_response(200)
         self.send_header("Content-Type", content_type)
@@ -322,6 +406,11 @@ class Handler(BaseHTTPRequestHandler):
                 name = unquote(self.path[len("/recordings/"):-len("/rename")])
                 body = self._read_json_body()
                 self._json({"name": recorder.rename_recording(name, body.get("name"))})
+            elif self.path.startswith("/recordings/") and self.path.endswith("/mixdown"):
+                name = unquote(self.path[len("/recordings/"):-len("/mixdown")])
+                self._json({"file": recorder.mixdown_recording(name)})
+            elif self.path == "/channel-map":
+                self._json(recorder.write_channel_map(self._read_json_body()))
             else:
                 self._json({"error": "not found"}, 404)
         except recorder.RecorderError as exc:

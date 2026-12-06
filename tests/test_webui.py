@@ -211,6 +211,54 @@ class RecordingsRoutesTests(WebUITestCase):
         status, body = self._json_request("/recordings/a.wav/rename", method="POST", data=b"")
         self.assertEqual(status, 400)
 
+    @patch("webui.recorder.mixdown_recording")
+    def test_mixdown_recording(self, mock_mixdown):
+        mock_mixdown.return_value = "a-mix.mp3"
+        status, body = self._json_request("/recordings/a.wav/mixdown", method="POST", data=b"")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["file"], "a-mix.mp3")
+        mock_mixdown.assert_called_once_with("a.wav")
+
+    @patch("webui.recorder.mixdown_recording", side_effect=recorder.RecorderError("recording not found: a.wav"))
+    def test_mixdown_missing_recording_returns_400(self, mock_mixdown):
+        status, body = self._json_request("/recordings/a.wav/mixdown", method="POST", data=b"")
+        self.assertEqual(status, 400)
+
+    @patch("webui.recorder.resolve_recording_path")
+    def test_download_mp3_has_audio_mpeg_content_type(self, mock_resolve):
+        tmp = Path(tempfile.mkstemp(suffix=".mp3")[1])
+        try:
+            tmp.write_bytes(b"ID3-fake-mp3-data")
+            mock_resolve.return_value = tmp
+            status, headers, body = self._request(f"/recordings/{tmp.name}")
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("Content-Type"), "audio/mpeg")
+        finally:
+            tmp.unlink()
+
+
+class ChannelMapRoutesTests(WebUITestCase):
+    @patch("webui.recorder.read_channel_map")
+    def test_get_channel_map_proxies_recorder(self, mock_read):
+        mock_read.return_value = [{"label": "Kick"}]
+        status, body = self._json_request("/channel-map")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, [{"label": "Kick"}])
+
+    @patch("webui.recorder.write_channel_map")
+    def test_post_channel_map_passes_parsed_body(self, mock_write):
+        mock_write.return_value = [{"label": "Kick", "gain_db": 0.0}]
+        body = json.dumps([{"label": "Kick", "gain_db": 0.0}]).encode()
+        status, resp_body = self._json_request("/channel-map", method="POST", data=body)
+        self.assertEqual(status, 200)
+        self.assertEqual(resp_body, [{"label": "Kick", "gain_db": 0.0}])
+        mock_write.assert_called_once_with([{"label": "Kick", "gain_db": 0.0}])
+
+    @patch("webui.recorder.write_channel_map", side_effect=recorder.RecorderError("channel map must have exactly 18 entries"))
+    def test_post_invalid_channel_map_returns_400(self, mock_write):
+        status, body = self._json_request("/channel-map", method="POST", data=b"[]")
+        self.assertEqual(status, 400)
+
 
 class NetworkSwitchTests(WebUITestCase):
     @patch("webui.threading.Timer")

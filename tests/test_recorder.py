@@ -8,6 +8,7 @@ stop(), which uses a real short-lived `sleep` child process so the actual
 SIGINT/zombie-reaping behavior (the source of a real bug we hit in
 production) is genuinely exercised rather than assumed.
 """
+import json
 import os
 import subprocess
 import sys
@@ -30,12 +31,15 @@ class RecorderTestCase(unittest.TestCase):
         self.tmp_path = Path(self._tmpdir.name)
         self._orig_recordings_dir = recorder.RECORDINGS_DIR
         self._orig_state_file = recorder.STATE_FILE
+        self._orig_channel_map_file = recorder.CHANNEL_MAP_FILE
         recorder.RECORDINGS_DIR = self.tmp_path
         recorder.STATE_FILE = self.tmp_path / ".recorder_state.json"
+        recorder.CHANNEL_MAP_FILE = self.tmp_path / ".channel_map.json"
 
     def tearDown(self):
         recorder.RECORDINGS_DIR = self._orig_recordings_dir
         recorder.STATE_FILE = self._orig_state_file
+        recorder.CHANNEL_MAP_FILE = self._orig_channel_map_file
         self._tmpdir.cleanup()
 
     def _touch(self, name, mtime_offset=0):
@@ -260,6 +264,17 @@ class ListDeleteResolveTests(RecorderTestCase):
         with self.assertRaises(recorder.RecorderError):
             recorder.resolve_recording_path("missing.wav")
 
+    def test_resolve_recording_path_accepts_mp3(self):
+        p = self._touch("top-mix.mp3")
+        self.assertEqual(recorder.resolve_recording_path("top-mix.mp3"), p.resolve())
+
+    def test_resolve_recording_path_rejects_other_suffixes(self):
+        p = recorder.RECORDINGS_DIR / "notes.json"
+        recorder.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+        p.write_text("{}")
+        with self.assertRaises(recorder.RecorderError):
+            recorder.resolve_recording_path("notes.json")
+
 
 class RenameRecordingTests(RecorderTestCase):
     def test_renames_adding_a_label(self):
@@ -316,11 +331,14 @@ class RenameRecordingTests(RecorderTestCase):
         (channels_dir / "xair-20260101-120000-ch01.wav").write_bytes(b"x")
         zip_path = recorder.RECORDINGS_DIR / "xair-20260101-120000-channels.zip"
         zip_path.write_bytes(b"pk")
+        mix_path = recorder.RECORDINGS_DIR / "xair-20260101-120000-mix.mp3"
+        mix_path.write_bytes(b"id3")
 
         recorder.rename_recording("xair-20260101-120000.wav", "Renamed")
 
         self.assertFalse(channels_dir.exists())
         self.assertFalse(zip_path.exists())
+        self.assertFalse(mix_path.exists())
 
 
 class SplitChannelsTests(RecorderTestCase):
@@ -473,6 +491,188 @@ class ZipChannelsTests(RecorderTestCase):
     def test_zip_recording_blocks_traversal(self):
         with self.assertRaises(recorder.RecorderError):
             recorder.zip_recording("../../etc/passwd")
+
+
+class ChannelMapTests(RecorderTestCase):
+    def test_read_returns_defaults_when_missing(self):
+        entries = recorder.read_channel_map()
+        self.assertEqual(len(entries), recorder.CHANNELS)
+        self.assertTrue(all(e == {
+            "label": "", "include": True, "gain_db": 0.0, "pan": 0.0,
+            "high_pass_hz": 0, "low_pass_hz": 0,
+        } for e in entries))
+
+    def test_write_then_read_round_trips(self):
+        entries = recorder.default_channel_map()
+        entries[0]["label"] = "Kick"
+        entries[0]["gain_db"] = -3.0
+        saved = recorder.write_channel_map(entries)
+        self.assertEqual(saved[0]["label"], "Kick")
+        self.assertEqual(recorder.read_channel_map()[0]["label"], "Kick")
+
+    def test_write_rejects_wrong_length(self):
+        with self.assertRaises(recorder.RecorderError):
+            recorder.write_channel_map(recorder.default_channel_map()[:-1])
+
+    def test_read_falls_back_to_defaults_on_corrupt_json(self):
+        recorder.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+        recorder.CHANNEL_MAP_FILE.write_text("{not valid json")
+        entries = recorder.read_channel_map()
+        self.assertEqual(len(entries), recorder.CHANNELS)
+
+    def test_read_falls_back_to_defaults_on_channel_count_mismatch(self):
+        recorder.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+        recorder.CHANNEL_MAP_FILE.write_text(json.dumps(recorder.default_channel_map()[:-1]))
+        entries = recorder.read_channel_map()
+        self.assertEqual(len(entries), recorder.CHANNELS)
+
+    def test_sanitize_clamps_gain(self):
+        entry = recorder._sanitize_channel_entry({"gain_db": 999})
+        self.assertEqual(entry["gain_db"], recorder.GAIN_DB_RANGE[1])
+        entry = recorder._sanitize_channel_entry({"gain_db": -999})
+        self.assertEqual(entry["gain_db"], recorder.GAIN_DB_RANGE[0])
+
+    def test_sanitize_clamps_pan(self):
+        entry = recorder._sanitize_channel_entry({"pan": 5})
+        self.assertEqual(entry["pan"], recorder.PAN_RANGE[1])
+        entry = recorder._sanitize_channel_entry({"pan": -5})
+        self.assertEqual(entry["pan"], recorder.PAN_RANGE[0])
+
+    def test_sanitize_clamps_high_and_low_pass(self):
+        entry = recorder._sanitize_channel_entry({"high_pass_hz": 99999, "low_pass_hz": 99999})
+        self.assertEqual(entry["high_pass_hz"], recorder.HIGH_PASS_RANGE_HZ[1])
+        self.assertEqual(entry["low_pass_hz"], recorder.LOW_PASS_RANGE_HZ[1])
+
+    def test_sanitize_label_keeps_spaces_and_allows_blank(self):
+        self.assertEqual(recorder._sanitize_label("Lead Vocal"), "Lead Vocal")
+        self.assertEqual(recorder._sanitize_label("!!!"), "")
+        self.assertEqual(recorder._sanitize_label(""), "")
+
+    def test_sanitize_label_truncates(self):
+        self.assertEqual(len(recorder._sanitize_label("a" * 100)), recorder.MAX_NAME_LENGTH)
+
+
+class BuildMixdownFiltergraphTests(unittest.TestCase):
+    def _map(self, overrides):
+        entries = recorder.default_channel_map()
+        for i, values in overrides.items():
+            entries[i].update(values)
+        return entries
+
+    def test_excluded_channel_has_no_extraction_node_and_is_not_mixed(self):
+        channel_map = self._map({0: {"include": False}})
+        fg = recorder.build_mixdown_filtergraph(channel_map, 2)
+        self.assertNotIn("c0=c0[raw0]", fg)
+        self.assertNotIn("[m0]", fg)
+        self.assertIn("inputs=1", fg)
+
+    def test_included_channel_gets_highpass_lowpass_gain(self):
+        channel_map = self._map({0: {"high_pass_hz": 80, "low_pass_hz": 12000, "gain_db": 3.0}})
+        fg = recorder.build_mixdown_filtergraph(channel_map, 1)
+        self.assertIn("highpass=f=80", fg)
+        self.assertIn("lowpass=f=12000", fg)
+        self.assertIn("volume=3.0dB", fg)
+
+    def test_pan_coefficients_at_extremes_and_center(self):
+        for pan, left, right in [(-1.0, 1.0, 0.0), (0.0, 1.0, 1.0), (1.0, 0.0, 1.0)]:
+            channel_map = self._map({0: {"pan": pan}})
+            fg = recorder.build_mixdown_filtergraph(channel_map, 1)
+            self.assertIn(f"c0={left}*c0|c1={right}*c0", fg)
+
+    def test_amix_input_count_matches_included_channels(self):
+        channel_map = self._map({0: {"include": False}, 1: {"include": False}})
+        fg = recorder.build_mixdown_filtergraph(channel_map, 4)
+        self.assertIn("amix=inputs=2:normalize=0", fg)
+
+    def test_all_excluded_raises(self):
+        channel_map = [dict(e, include=False) for e in recorder.default_channel_map()]
+        with self.assertRaises(recorder.RecorderError):
+            recorder.build_mixdown_filtergraph(channel_map, len(channel_map))
+
+    def test_single_included_channel_does_not_crash(self):
+        channel_map = self._map({0: {"include": True}, 1: {"include": False}})
+        fg = recorder.build_mixdown_filtergraph(channel_map, 2)
+        self.assertIn("amix=inputs=1:normalize=0", fg)
+
+    def test_ends_with_loudnorm_and_named_output_pad(self):
+        channel_map = self._map({})
+        fg = recorder.build_mixdown_filtergraph(channel_map, 2)
+        self.assertIn("loudnorm", fg)
+        self.assertTrue(fg.endswith("[out]"))
+
+    def test_build_mixdown_command_maps_output_pad_and_uses_mp3_encoder(self):
+        channel_map = recorder.default_channel_map()
+        cmd = recorder.build_mixdown_command(Path("in.wav"), Path("out.mp3"), channel_map)
+        self.assertIn("-map", cmd)
+        self.assertEqual(cmd[cmd.index("-map") + 1], "[out]")
+        self.assertIn("libmp3lame", cmd)
+        self.assertEqual(cmd[-1], "out.mp3")
+
+
+class MixdownChannelsTests(RecorderTestCase):
+    @patch("recorder.subprocess.run")
+    def test_success_returns_output_path(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stderr="")
+        src = self._touch("show.wav")
+        out = recorder.mixdown_channels(str(src))
+        self.assertTrue(out.endswith("show-mix.mp3"))
+
+    @patch("recorder.subprocess.run")
+    def test_raises_on_ffmpeg_failure(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=1, stderr="boom")
+        src = self._touch("show.wav")
+        with self.assertRaises(recorder.RecorderError):
+            recorder.mixdown_channels(str(src))
+
+    def test_raises_for_missing_source(self):
+        with self.assertRaises(recorder.RecorderError):
+            recorder.mixdown_channels(str(recorder.RECORDINGS_DIR / "nope.wav"))
+
+
+class MixdownRecordingCachingTests(RecorderTestCase):
+    @patch("recorder.mixdown_channels")
+    def test_reuses_fresh_cache_without_calling_ffmpeg(self, mock_mixdown):
+        self._touch("show.wav")
+        (recorder.RECORDINGS_DIR / "show-mix.mp3").write_bytes(b"id3")
+        result = recorder.mixdown_recording("show.wav")
+        self.assertEqual(result, "show-mix.mp3")
+        mock_mixdown.assert_not_called()
+
+    @patch("recorder.mixdown_channels")
+    def test_resplits_when_cache_is_stale_vs_source(self, mock_mixdown):
+        stale = time.time() - 1000
+        mix_path = recorder.RECORDINGS_DIR / "show-mix.mp3"
+        recorder.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+        mix_path.write_bytes(b"id3")
+        os.utime(mix_path, (stale, stale))
+        self._touch("show.wav")  # freshly created -> newer than the stale mixdown
+
+        recorder.mixdown_recording("show.wav")
+        mock_mixdown.assert_called_once()
+
+    @patch("recorder.mixdown_channels")
+    def test_regenerates_when_channel_map_is_newer_than_cached_mixdown(self, mock_mixdown):
+        # The one cache-invalidation rule unique to mixdown: a fresh-vs-source
+        # mixdown must still be considered stale if the global channel map
+        # was saved more recently than it - re-saving the map must invalidate
+        # every recording's cached mixdown, not just the one being viewed.
+        self._touch("show.wav")
+        mix_path = recorder.RECORDINGS_DIR / "show-mix.mp3"
+        mix_path.write_bytes(b"id3")
+        future = time.time() + 1000
+        recorder.CHANNEL_MAP_FILE.write_text("[]")
+        os.utime(recorder.CHANNEL_MAP_FILE, (future, future))
+
+        recorder.mixdown_recording("show.wav")
+        mock_mixdown.assert_called_once()
+
+    def test_raises_for_missing_source(self):
+        with self.assertRaises(recorder.RecorderError):
+            recorder.mixdown_recording("nope.wav")
+
+    def test_blocks_traversal(self):
+        with self.assertRaises(recorder.RecorderError):
+            recorder.mixdown_recording("../../etc/passwd")
 
 
 class NetworkTests(RecorderTestCase):
