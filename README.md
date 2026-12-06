@@ -158,6 +158,14 @@ timestamp. Renaming drops any cached channel-split/zip/mixdown for that
 recording (they're cheap to regenerate on the next Split/Zip/Mixdown
 click).
 
+`arecord` splits any single recording that crosses 2GiB into further
+`-01`, `-02`, ... files sharing the same start timestamp. The web UI
+groups those parts together visually, with "Download all parts"/"Delete
+all parts"/"Rename" buttons on the group as a whole (renaming applies one
+label to every part, keeping the numbered suffix so their filenames stay
+distinct) instead of on each part — for scripting, the same is
+`python3 recorder.py rename-group 20260913-120000 --name "Soundcheck"`.
+
 ### Getting a quick stereo mix
 
 Label what each channel is (Kick, Snare, Guitar, Lead Vocal, ...) once in

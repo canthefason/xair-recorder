@@ -344,6 +344,74 @@ class RenameRecordingTests(RecorderTestCase):
         self.assertFalse(mix_path.exists())
 
 
+class RenameRecordingGroupTests(RecorderTestCase):
+    def test_single_part_behaves_like_rename_recording(self):
+        self._touch("xair-20260101-120000.wav")
+        new_names = recorder.rename_recording_group("20260101-120000", "Main Set!")
+        self.assertEqual(new_names, ["xair-20260101-120000-Main-Set.wav"])
+
+    def test_renames_every_part_with_a_numbered_suffix(self):
+        self._touch("xair-20260101-120000-01.wav")
+        self._touch("xair-20260101-120000-02.wav")
+        new_names = recorder.rename_recording_group("20260101-120000", "Main Set")
+        self.assertEqual(new_names, [
+            "xair-20260101-120000-Main-Set-01.wav",
+            "xair-20260101-120000-Main-Set-02.wav",
+        ])
+        for name in new_names:
+            self.assertTrue((recorder.RECORDINGS_DIR / name).is_file())
+
+    def test_renames_parts_even_if_one_was_already_individually_relabeled(self):
+        self._touch("xair-20260101-120000-01.wav")
+        self._touch("xair-20260101-120000-OldLabel.wav")
+        new_names = recorder.rename_recording_group("20260101-120000", "New Label")
+        self.assertEqual(new_names, [
+            "xair-20260101-120000-New-Label-01.wav",
+            "xair-20260101-120000-New-Label-02.wav",
+        ])
+
+    def test_blank_name_clears_the_label_but_keeps_numbering(self):
+        self._touch("xair-20260101-120000-01.wav")
+        self._touch("xair-20260101-120000-02.wav")
+        new_names = recorder.rename_recording_group("20260101-120000", "")
+        self.assertEqual(new_names, [
+            "xair-20260101-120000-01.wav",
+            "xair-20260101-120000-02.wav",
+        ])
+
+    def test_raises_for_missing_group(self):
+        with self.assertRaises(recorder.RecorderError):
+            recorder.rename_recording_group("20260101-120000", "Label")
+
+    def test_raises_for_invalid_timestamp(self):
+        with self.assertRaises(recorder.RecorderError):
+            recorder.rename_recording_group("../../etc", "Label")
+
+    def test_raises_when_target_name_already_taken_outside_group(self):
+        self._touch("xair-20260101-120000-01.wav")
+        self._touch("xair-20260101-120000-02.wav")
+        self._touch("xair-20260101-120000-Taken-01.wav")
+        with self.assertRaises(recorder.RecorderError):
+            recorder.rename_recording_group("20260101-120000", "Taken")
+
+    def test_blocks_renaming_group_with_recording_in_progress(self):
+        p = self._touch("xair-20260101-120000-01.wav")
+        self._touch("xair-20260101-120000-02.wav")
+        recorder._write_state({"pid": os.getpid(), "file": str(p), "started_at": time.time()})
+        with self.assertRaises(recorder.RecorderError):
+            recorder.rename_recording_group("20260101-120000", "Label")
+
+    def test_drops_stale_caches_for_every_renamed_part(self):
+        self._touch("xair-20260101-120000-01.wav")
+        self._touch("xair-20260101-120000-02.wav")
+        zip_path = recorder.RECORDINGS_DIR / "xair-20260101-120000-01-channels.zip"
+        zip_path.write_bytes(b"pk")
+
+        recorder.rename_recording_group("20260101-120000", "Renamed")
+
+        self.assertFalse(zip_path.exists())
+
+
 class SplitChannelsTests(RecorderTestCase):
     @patch("recorder.subprocess.run")
     def test_builds_one_ffmpeg_call_per_channel(self, mock_run):

@@ -42,8 +42,10 @@ PAGE = """<!doctype html>
   .rec-group-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.5rem 0; font-size: 0.85rem; color: #666; border-bottom: 1px dashed #ccc; }
   .rec-group-header .group-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .rec-group-header button.dl-all-btn,
+  .rec-group-header button.rename-group-btn,
   .rec-group-header button.del-all-btn { font-size: 0.85rem; padding: 0.3rem 0.6rem; margin: 0; border-radius: 0.4rem; border: none; color: white !important; cursor: pointer; }
   .rec-group-header button.dl-all-btn { background: #1565c0; }
+  .rec-group-header button.rename-group-btn { background: #ef6c00; }
   .rec-group-header button.del-all-btn { background: #c62828; }
   .rec-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid #ddd; }
   .rec-row .meta { font-size: 0.85rem; color: #666; }
@@ -270,7 +272,10 @@ function recordingGroupKey(name) {
   const m = name.match(/^xair-(\\d{8}-\\d{6})(?:-.*)?\\.wav$/);
   return m ? m[1] : name;
 }
-function renderRecordingRow(f) {
+function renderRecordingRow(f, isGrouped) {
+  const renameDelete = isGrouped ? '' : `
+        <button class="rename-btn" data-name="${escapeHtml(f.name)}">Rename</button>
+        <button class="del" data-name="${escapeHtml(f.name)}">Delete</button>`;
   return `
     <div class="rec-row">
       <span>${escapeHtml(f.name)}<br><span class="meta">${formatBytes(f.size_bytes)} &middot; ${formatDate(f.modified)}</span></span>
@@ -278,9 +283,7 @@ function renderRecordingRow(f) {
         <a class="dl-btn" href="/recordings/${encodeURIComponent(f.name)}" download>Download</a>
         <button class="split-btn" data-name="${escapeHtml(f.name)}">Split channels</button>
         <button class="zip-btn" data-name="${escapeHtml(f.name)}">Zip channels</button>
-        <button class="rename-btn" data-name="${escapeHtml(f.name)}">Rename</button>
-        <button class="mixdown-btn" data-name="${escapeHtml(f.name)}">Mixdown</button>
-        <button class="del" data-name="${escapeHtml(f.name)}">Delete</button>
+        <button class="mixdown-btn" data-name="${escapeHtml(f.name)}">Mixdown</button>${renameDelete}
       </span>
     </div>
     <div class="channels-list" data-for="${escapeHtml(f.name)}"></div>
@@ -302,7 +305,7 @@ async function refreshRecordings() {
   files.forEach(f => {
     const key = recordingGroupKey(f.name);
     if (!byKey.has(key)) {
-      const group = { files: [] };
+      const group = { key, files: [] };
       byKey.set(key, group);
       groups.push(group);
     }
@@ -311,8 +314,8 @@ async function refreshRecordings() {
   groups.forEach(g => g.files.sort((a, b) => a.name.localeCompare(b.name)));
 
   el.innerHTML = groups.map(g => {
-    const rows = g.files.map(renderRecordingRow).join('');
-    if (g.files.length === 1) return rows;
+    if (g.files.length === 1) return renderRecordingRow(g.files[0], false);
+    const rows = g.files.map(f => renderRecordingRow(f, true)).join('');
     const totalBytes = g.files.reduce((sum, f) => sum + f.size_bytes, 0);
     const names = g.files.map(f => f.name).join('|');
     return `
@@ -321,6 +324,7 @@ async function refreshRecordings() {
           <span>${g.files.length} parts &middot; ${formatBytes(totalBytes)} total</span>
           <span class="group-actions">
             <button class="dl-all-btn" data-names="${escapeHtml(names)}">Download all parts</button>
+            <button class="rename-group-btn" data-timestamp="${escapeHtml(g.key)}">Rename</button>
             <button class="del-all-btn" data-names="${escapeHtml(names)}">Delete all parts</button>
           </span>
         </div>
@@ -359,6 +363,21 @@ document.getElementById('recordings').addEventListener('click', async (e) => {
       }
     }
     if (errors.length) alert(errors.join('\\n'));
+    refreshRecordings();
+    return;
+  }
+  if (e.target.matches('.rename-group-btn')) {
+    const timestamp = e.target.dataset.timestamp;
+    const newLabel = prompt('New name for all parts (letters/digits/-/_ only; blank clears it):', '');
+    if (newLabel === null) return;  // cancelled
+    const res = await fetch(`/recording-groups/${encodeURIComponent(timestamp)}/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: newLabel.trim() }),
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || 'rename failed'); return; }
+    splitResults = {};
     refreshRecordings();
     return;
   }
@@ -550,6 +569,10 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path.startswith("/recordings/") and self.path.endswith("/mixdown"):
                 name = unquote(self.path[len("/recordings/"):-len("/mixdown")])
                 self._json({"file": recorder.mixdown_recording(name)})
+            elif self.path.startswith("/recording-groups/") and self.path.endswith("/rename"):
+                timestamp = unquote(self.path[len("/recording-groups/"):-len("/rename")])
+                body = self._read_json_body()
+                self._json({"files": recorder.rename_recording_group(timestamp, body.get("name"))})
             elif self.path == "/channel-map":
                 self._json(recorder.write_channel_map(self._read_json_body()))
             elif self.path == "/channel-map/presets":

@@ -252,6 +252,32 @@ the *old* stem - keeping those in sync would mean renaming every file
 inside the split folder too. Simpler to just let the next
 Split/Zip/Mixdown click regenerate them under the new name.
 
+### Renaming a multi-part recording as one group
+
+`arecord` splits any WAV recording that crosses 2GiB into further `-01`,
+`-02`, ... files, all sharing the original start timestamp (its own
+default behavior for the WAV format, not something this repo configures -
+see `rpi-recorder-deploy`'s notes, or `man arecord`'s `--max-file-time`).
+The web UI groups a recording's parts together by that shared timestamp
+(`RECORDING_STEM_RE`'s captured group), and removes the per-part
+Rename/Delete buttons in favor of "Rename"/"Delete all parts" on the group
+as a whole - renaming one part at a time was confusing (it looked like
+renaming unrelated recordings) and, worse, re-labeling every part to the
+*same* name would collide, since `rename_recording()` doesn't add any
+further suffix of its own.
+
+`rename_recording_group(timestamp, label)` handles this: it re-discovers
+every part sharing that timestamp (via a fresh glob + `RECORDING_STEM_RE`
+match, so it works even if one part was already individually renamed
+before this feature existed - the timestamp survives that), then renames
+each to `xair-<timestamp>-<label>-<NN>.wav`, appending a 1-based index
+after the label so the parts stay distinct. A single-part "group" instead
+delegates straight to `rename_recording()`, so a plain (unsplit) recording
+renames exactly as it always has, with no spurious `-01`. All computed
+target names are checked for collisions up front, before any file is
+renamed, so a clash partway through a multi-part rename can't leave the
+group half-renamed.
+
 ## WiFi mode switching (venue vs. home)
 
 Live-sound X-Air setups often end up somewhere with no existing network. The

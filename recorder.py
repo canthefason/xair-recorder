@@ -460,6 +460,70 @@ def rename_recording(old_name: str, new_label: str = None) -> str:
     return new_path.name
 
 
+# Matches a group key as produced by RECORDING_STEM_RE's group(1) - validated
+# before being interpolated into a filename glob/path below.
+TIMESTAMP_RE = re.compile(r"^\d{8}-\d{6}$")
+
+
+def _recording_group_members(timestamp: str) -> list:
+    """Every top-level recording file sharing one start timestamp (i.e. all
+    parts of a recording arecord split at 2GiB, plus any already
+    individually relabeled), sorted by filename so split parts stay in
+    order."""
+    members = [
+        p for p in RECORDINGS_DIR.glob("xair-*.wav")
+        if (match := RECORDING_STEM_RE.match(p.stem)) and match.group(1) == timestamp
+    ]
+    members.sort(key=lambda p: p.name)
+    return members
+
+
+def rename_recording_group(timestamp: str, new_label: str = None) -> list:
+    """Rename every part of a recording to share one label. A single-part
+    recording is renamed exactly like rename_recording(); a multi-part one
+    gets a numbered suffix after the label (-01, -02, ...) so the parts'
+    filenames stay distinct from one another."""
+    if not TIMESTAMP_RE.match(timestamp):
+        raise RecorderError(f"invalid recording timestamp: {timestamp}")
+
+    members = _recording_group_members(timestamp)
+    if not members:
+        raise RecorderError(f"recording not found: {timestamp}")
+
+    if len(members) == 1:
+        return [rename_recording(members[0].name, new_label)]
+
+    state = _read_state()
+    active_name = Path(state["file"]).name if state is not None else None
+    if active_name is not None and any(p.name == active_name for p in members):
+        raise RecorderError("cannot rename a recording that is currently in progress")
+
+    label = _sanitize_recording_name(new_label) if new_label else None
+    renames = []
+    for i, old_path in enumerate(members, start=1):
+        suffix = f"-{label}-{i:02d}" if label else f"-{i:02d}"
+        new_path = RECORDINGS_DIR / f"xair-{timestamp}{suffix}.wav"
+        if new_path != old_path and (new_path.exists() or any(new_path == p for _, p in renames)):
+            raise RecorderError(f"a recording named {new_path.name} already exists")
+        renames.append((old_path, new_path))
+
+    new_names = []
+    for old_path, new_path in renames:
+        old_stem = old_path.stem
+        old_path.rename(new_path)
+        channels_dir = RECORDINGS_DIR / f"{old_stem}-channels"
+        if channels_dir.is_dir():
+            shutil.rmtree(channels_dir)
+        zip_path = RECORDINGS_DIR / f"{old_stem}-channels.zip"
+        if zip_path.is_file():
+            zip_path.unlink()
+        mix_path = RECORDINGS_DIR / f"{old_stem}-mix.mp3"
+        if mix_path.is_file():
+            mix_path.unlink()
+        new_names.append(new_path.name)
+    return new_names
+
+
 def resolve_recording_path(rel_path: str) -> Path:
     """Resolve a name/relative-path (top-level recording, a channels/ subfile,
     or a zipped channel bundle) to a real file inside RECORDINGS_DIR, refusing
@@ -685,6 +749,9 @@ def main():
     rename_p = sub.add_parser("rename")
     rename_p.add_argument("file")
     rename_p.add_argument("--name", help="new label; omit to clear back to just the timestamp")
+    rename_group_p = sub.add_parser("rename-group")
+    rename_group_p.add_argument("timestamp", help="e.g. 20261008-001440 - renames every part sharing this start time")
+    rename_group_p.add_argument("--name", help="new label; omit to clear back to just the timestamp")
     mixdown_p = sub.add_parser("mixdown")
     mixdown_p.add_argument("file")
     mixdown_p.add_argument("--out")
@@ -718,6 +785,8 @@ def main():
             print(zip_channels(args.file, args.out_dir))
         elif args.command == "rename":
             print(rename_recording(args.file, args.name))
+        elif args.command == "rename-group":
+            print(json.dumps(rename_recording_group(args.timestamp, args.name), indent=2))
         elif args.command == "mixdown":
             print(mixdown_channels(args.file, args.out))
         elif args.command == "channel-map":

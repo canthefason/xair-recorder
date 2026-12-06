@@ -211,6 +211,25 @@ class RecordingsRoutesTests(WebUITestCase):
         status, body = self._json_request("/recordings/a.wav/rename", method="POST", data=b"")
         self.assertEqual(status, 400)
 
+    @patch("webui.recorder.rename_recording_group")
+    def test_rename_recording_group_passes_name_from_json_body(self, mock_rename):
+        mock_rename.return_value = [
+            "xair-20260101-120000-NewLabel-01.wav",
+            "xair-20260101-120000-NewLabel-02.wav",
+        ]
+        body = json.dumps({"name": "NewLabel"}).encode()
+        status, resp_body = self._json_request(
+            "/recording-groups/20260101-120000/rename", method="POST", data=body
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(resp_body["files"], mock_rename.return_value)
+        mock_rename.assert_called_once_with("20260101-120000", "NewLabel")
+
+    @patch("webui.recorder.rename_recording_group", side_effect=recorder.RecorderError("recording not found: 20260101-120000"))
+    def test_rename_recording_group_missing_returns_400(self, mock_rename):
+        status, body = self._json_request("/recording-groups/20260101-120000/rename", method="POST", data=b"")
+        self.assertEqual(status, 400)
+
     @patch("webui.recorder.mixdown_recording")
     def test_mixdown_recording(self, mock_mixdown):
         mock_mixdown.return_value = "a-mix.mp3"
