@@ -41,9 +41,11 @@ This project is intentionally minimal: capture, browse, download, done.
   interleaved 24-bit/48kHz WAV file via ALSA's `arecord` — no audio server
   (JACK/PulseAudio) required.
 - Web UI: Start/Stop (mutually exclusive while a recording is active),
-  live status, browse/download/rename/delete recordings, split a recording
-  into per-channel mono files on demand, or download all of them bundled
-  into a single zip (channels with no detected signal are left out).
+  live status, browse/download/rename/delete recordings, and a one-click
+  "Zip channels" button that splits a recording into per-channel mono
+  files and downloads them bundled into a single zip (channels with no
+  detected signal are left out). Splitting into loose per-channel files
+  without zipping is still available via the CLI/API for scripting.
 - A global channel map (label, gain, pan, basic high/low-pass EQ,
   include/exclude per channel, edited once in the web UI) and a one-click
   "Mixdown" button that uses it to produce a single loudness-normalized
@@ -135,7 +137,7 @@ arecord -D hw:<card> --dump-hw-params -c <channels> -f <format> -r <rate> -d 1 >
 <img src="docs/screenshot-ui.png" alt="Web UI screenshot" width="360">
 
 - Web UI: `http://<device-hostname-or-ip>:8080` — Start/Stop, live status,
-  and a browsable list of recordings with Download/Split/Zip/Rename/Delete.
+  and a browsable list of recordings with Download/Zip/Rename/Delete.
 - CLI over SSH: `python3 recorder.py start|stop|status`.
 
 Recordings land in `$XAIR_REC_DIR` (default `~/recordings`) as
@@ -250,8 +252,7 @@ scp <user>@<device>:~/recordings/xair-*.wav .
 
 Most DAWs (e.g. Logic Pro, Reaper) can import the interleaved multichannel
 WAV directly and split it into per-channel tracks on import. If you need
-separate mono files for something that can't do that, use the "Split
-channels" button in the web UI, or:
+separate mono files for something that can't do that:
 
 ```
 python3 recorder.py split /path/to/xair-20260913-120000.wav

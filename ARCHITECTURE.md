@@ -127,8 +127,8 @@ builds have dropped entirely (this broke in production against ffmpeg 7.1.5).
 folder already has the expected number of files and none of them are older
 than the source recording, it skips re-running ffmpeg entirely. This matters
 because splitting a real multi-hour recording into 18 mono files is not free,
-and the web UI's "Split channels" button can reasonably be clicked more than
-once.
+and `zip_recording()` (the web UI's "Zip channels" button - see below) calls
+it on every click, cache or no.
 
 ## Bundling the split into a single zip
 

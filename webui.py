@@ -52,7 +52,6 @@ PAGE = """<!doctype html>
   .rec-row .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; flex-shrink: 0; }
   .rec-row .actions a.dl-btn,
   .rec-row .actions button.del,
-  .rec-row .actions button.split-btn,
   .rec-row .actions button.zip-btn,
   .rec-row .actions button.rename-btn,
   .rec-row .actions button.mixdown-btn {
@@ -70,17 +69,12 @@ PAGE = """<!doctype html>
     cursor: pointer;
   }
   .rec-row .actions a.dl-btn { background: #1565c0 !important; }
-  .rec-row .actions button.split-btn { background: #6a1b9a !important; }
-  .rec-row .actions button.split-btn:disabled { background: #b39ddb !important; cursor: default; }
   .rec-row .actions button.zip-btn { background: #00695c !important; }
   .rec-row .actions button.zip-btn:disabled { background: #80cbc4 !important; cursor: default; }
   .rec-row .actions button.rename-btn { background: #ef6c00 !important; }
   .rec-row .actions button.mixdown-btn { background: #ad1457 !important; }
   .rec-row .actions button.mixdown-btn:disabled { background: #e1bee7 !important; cursor: default; }
   .rec-row .actions button.del { background: #c62828 !important; }
-  .channels-list { margin: 0 0 0.6rem 0; padding-left: 0.6rem; border-left: 2px solid #ddd; }
-  .channels-list .ch-row { display: flex; justify-content: space-between; padding: 0.2rem 0; font-size: 0.85rem; }
-  .channels-list a { color: #1565c0; text-decoration: none; }
   #channel-map { text-align: left; }
   .ch-map-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid #ddd; font-size: 0.85rem; }
   .ch-map-row .ch-num { font-weight: 600; width: 2.2rem; flex-shrink: 0; }
@@ -254,16 +248,6 @@ function formatBytes(n) {
 function formatDate(ts) {
   return new Date(ts * 1000).toLocaleString();
 }
-let splitResults = {};  // recording name -> array of relative channel file paths
-function renderChannelList(name) {
-  const container = document.querySelector(`.channels-list[data-for="${CSS.escape(name)}"]`);
-  const files = splitResults[name];
-  if (!container || !files) return;
-  container.innerHTML = files.map(f => {
-    const label = f.split('/').pop();
-    return `<div class="ch-row"><span>${escapeHtml(label)}</span><a href="/recordings/${encodeURIComponent(f)}" download>Download</a></div>`;
-  }).join('');
-}
 // arecord splits any WAV recording that crosses 2GiB into further "-01",
 // "-02", ... files sharing the original start timestamp - this recovers
 // that shared timestamp so parts of one recording can be grouped in the UI
@@ -281,12 +265,10 @@ function renderRecordingRow(f, isGrouped) {
       <span>${escapeHtml(f.name)}<br><span class="meta">${formatBytes(f.size_bytes)} &middot; ${formatDate(f.modified)}</span></span>
       <span class="actions">
         <a class="dl-btn" href="/recordings/${encodeURIComponent(f.name)}" download>Download</a>
-        <button class="split-btn" data-name="${escapeHtml(f.name)}">Split channels</button>
         <button class="zip-btn" data-name="${escapeHtml(f.name)}">Zip channels</button>
         <button class="mixdown-btn" data-name="${escapeHtml(f.name)}">Mixdown</button>${renameDelete}
       </span>
     </div>
-    <div class="channels-list" data-for="${escapeHtml(f.name)}"></div>
   `;
 }
 async function refreshRecordings() {
@@ -332,7 +314,6 @@ async function refreshRecordings() {
       </div>
     `;
   }).join('');
-  Object.keys(splitResults).forEach(renderChannelList);
 }
 document.getElementById('recordings').addEventListener('click', async (e) => {
   if (e.target.matches('.dl-all-btn')) {
@@ -377,28 +358,11 @@ document.getElementById('recordings').addEventListener('click', async (e) => {
     });
     const data = await res.json();
     if (!res.ok) { alert(data.error || 'rename failed'); return; }
-    splitResults = {};
     refreshRecordings();
     return;
   }
   const name = e.target.dataset.name;
   if (!name) return;
-  if (e.target.matches('.split-btn')) {
-    const btn = e.target;
-    btn.disabled = true;
-    btn.textContent = 'Splitting...';
-    try {
-      const res = await fetch(`/recordings/${encodeURIComponent(name)}/split`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) { alert(data.error || 'split failed'); return; }
-      splitResults[name] = data.files;
-      renderChannelList(name);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Split channels';
-    }
-    return;
-  }
   if (e.target.matches('.zip-btn')) {
     const btn = e.target;
     btn.disabled = true;
@@ -424,7 +388,6 @@ document.getElementById('recordings').addEventListener('click', async (e) => {
     });
     const data = await res.json();
     if (!res.ok) { alert(data.error || 'rename failed'); return; }
-    delete splitResults[name];
     refreshRecordings();
     return;
   }
