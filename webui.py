@@ -39,7 +39,11 @@ PAGE = """<!doctype html>
   #recordings { text-align: left; }
   .rec-group { border: 1px solid #ccc; border-radius: 0.5rem; padding: 0 0.6rem; margin-bottom: 0.6rem; }
   .rec-group .rec-row:last-child { border-bottom: none; }
+  .rec-group.collapsed .rec-row { display: none; }
+  .rec-group.collapsed .rec-group-header { border-bottom: none; }
   .rec-group-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.5rem 0; font-size: 0.85rem; color: #666; border-bottom: 1px dashed #ccc; }
+  .rec-group-header .group-summary { display: flex; align-items: center; gap: 0.4rem; cursor: pointer; }
+  .rec-group-header button.toggle-group-btn { font-size: 0.9rem; padding: 0.1rem 0.4rem; margin: 0; border-radius: 0.3rem; border: 1px solid #bbb; background: #fff; color: #666 !important; cursor: pointer; line-height: 1.3; }
   .rec-group-header .group-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .rec-group-header button.dl-all-btn,
   .rec-group-header button.rename-group-btn,
@@ -271,6 +275,7 @@ function renderRecordingRow(f, isGrouped) {
     </div>
   `;
 }
+let expandedGroups = new Set();  // group keys the user has expanded - collapsed by default
 async function refreshRecordings() {
   const res = await fetch('/recordings');
   const files = await res.json();
@@ -300,10 +305,14 @@ async function refreshRecordings() {
     const rows = g.files.map(f => renderRecordingRow(f, true)).join('');
     const totalBytes = g.files.reduce((sum, f) => sum + f.size_bytes, 0);
     const names = g.files.map(f => f.name).join('|');
+    const expanded = expandedGroups.has(g.key);
     return `
-      <div class="rec-group">
+      <div class="rec-group${expanded ? '' : ' collapsed'}" data-key="${escapeHtml(g.key)}">
         <div class="rec-group-header">
-          <span>${g.files.length} parts &middot; ${formatBytes(totalBytes)} total</span>
+          <span class="group-summary toggle-group-btn" data-key="${escapeHtml(g.key)}">
+            <button class="toggle-group-btn" data-key="${escapeHtml(g.key)}">${expanded ? '▾' : '▸'}</button>
+            ${g.files.length} parts &middot; ${formatBytes(totalBytes)} total
+          </span>
           <span class="group-actions">
             <button class="dl-all-btn" data-names="${escapeHtml(names)}">Download all parts</button>
             <button class="rename-group-btn" data-timestamp="${escapeHtml(g.key)}">Rename</button>
@@ -316,6 +325,15 @@ async function refreshRecordings() {
   }).join('');
 }
 document.getElementById('recordings').addEventListener('click', async (e) => {
+  if (e.target.matches('.toggle-group-btn')) {
+    const key = e.target.dataset.key;
+    const group = document.querySelector(`.rec-group[data-key="${CSS.escape(key)}"]`);
+    if (!group) return;
+    const collapsed = group.classList.toggle('collapsed');
+    if (collapsed) expandedGroups.delete(key); else expandedGroups.add(key);
+    group.querySelector('button.toggle-group-btn').textContent = collapsed ? '▸' : '▾';
+    return;
+  }
   if (e.target.matches('.dl-all-btn')) {
     // Trigger each part's download in turn via a synthetic <a download>
     // click (not window.open), so popup blockers don't interfere.
