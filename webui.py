@@ -37,6 +37,10 @@ PAGE = """<!doctype html>
   .row span:last-child { font-weight: 600; word-break: break-all; text-align: right; }
   h2 { margin-top: 1.5rem; font-size: 1.1rem; text-align: left; }
   #recordings { text-align: left; }
+  .rec-group { border: 1px solid #ccc; border-radius: 0.5rem; padding: 0 0.6rem; margin-bottom: 0.6rem; }
+  .rec-group .rec-row:last-child { border-bottom: none; }
+  .rec-group-header { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.5rem 0; font-size: 0.85rem; color: #666; border-bottom: 1px dashed #ccc; }
+  .rec-group-header button.dl-all-btn { font-size: 0.85rem; padding: 0.3rem 0.6rem; margin: 0; border-radius: 0.4rem; border: none; color: white !important; background: #1565c0; cursor: pointer; }
   .rec-row { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid #ddd; }
   .rec-row .meta { font-size: 0.85rem; color: #666; }
   .rec-row .actions { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; }
@@ -254,15 +258,16 @@ function renderChannelList(name) {
     return `<div class="ch-row"><span>${escapeHtml(label)}</span><a href="/recordings/${encodeURIComponent(f)}" download>Download</a></div>`;
   }).join('');
 }
-async function refreshRecordings() {
-  const res = await fetch('/recordings');
-  const files = await res.json();
-  const el = document.getElementById('recordings');
-  if (!files.length) {
-    el.innerHTML = '<div class="meta">No recordings yet.</div>';
-    return;
-  }
-  el.innerHTML = files.map(f => `
+// arecord splits any WAV recording that crosses 2GiB into further "-01",
+// "-02", ... files sharing the original start timestamp - this recovers
+// that shared timestamp so parts of one recording can be grouped in the UI
+// even after one of them has been renamed (which drops its "-NN" suffix).
+function recordingGroupKey(name) {
+  const m = name.match(/^xair-(\\d{8}-\\d{6})(?:-.*)?\\.wav$/);
+  return m ? m[1] : name;
+}
+function renderRecordingRow(f) {
+  return `
     <div class="rec-row">
       <span>${escapeHtml(f.name)}<br><span class="meta">${formatBytes(f.size_bytes)} &middot; ${formatDate(f.modified)}</span></span>
       <span class="actions">
@@ -275,10 +280,66 @@ async function refreshRecordings() {
       </span>
     </div>
     <div class="channels-list" data-for="${escapeHtml(f.name)}"></div>
-  `).join('');
+  `;
+}
+async function refreshRecordings() {
+  const res = await fetch('/recordings');
+  const files = await res.json();
+  const el = document.getElementById('recordings');
+  if (!files.length) {
+    el.innerHTML = '<div class="meta">No recordings yet.</div>';
+    return;
+  }
+  // Group parts of the same recording together (server list is newest-first;
+  // preserve that order across groups, and order parts within a group by name
+  // so e.g. -01 appears above -02).
+  const groups = [];
+  const byKey = new Map();
+  files.forEach(f => {
+    const key = recordingGroupKey(f.name);
+    if (!byKey.has(key)) {
+      const group = { files: [] };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    byKey.get(key).files.push(f);
+  });
+  groups.forEach(g => g.files.sort((a, b) => a.name.localeCompare(b.name)));
+
+  el.innerHTML = groups.map(g => {
+    const rows = g.files.map(renderRecordingRow).join('');
+    if (g.files.length === 1) return rows;
+    const totalBytes = g.files.reduce((sum, f) => sum + f.size_bytes, 0);
+    const names = g.files.map(f => f.name).join('|');
+    return `
+      <div class="rec-group">
+        <div class="rec-group-header">
+          <span>${g.files.length} parts &middot; ${formatBytes(totalBytes)} total</span>
+          <button class="dl-all-btn" data-names="${escapeHtml(names)}">Download all parts</button>
+        </div>
+        ${rows}
+      </div>
+    `;
+  }).join('');
   Object.keys(splitResults).forEach(renderChannelList);
 }
 document.getElementById('recordings').addEventListener('click', async (e) => {
+  if (e.target.matches('.dl-all-btn')) {
+    // Trigger each part's download in turn via a synthetic <a download>
+    // click (not window.open), so popup blockers don't interfere.
+    const names = e.target.dataset.names.split('|');
+    names.forEach((name, i) => {
+      setTimeout(() => {
+        const a = document.createElement('a');
+        a.href = `/recordings/${encodeURIComponent(name)}`;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }, i * 400);
+    });
+    return;
+  }
   const name = e.target.dataset.name;
   if (!name) return;
   if (e.target.matches('.split-btn')) {
